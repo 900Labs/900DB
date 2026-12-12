@@ -26,7 +26,7 @@ The app uses Tauri 2, a Svelte and TypeScript renderer, and a Rust core with a n
 
 ## Contributing and support
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contributions and [SUPPORT.md](SUPPORT.md) for bug reports and feature requests. Follow [SECURITY.md](SECURITY.md) for confidential security reports. The [governance policy](GOVERNANCE.md) describes how the project is maintained.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contributions and [SUPPORT.md](SUPPORT.md) for bug reports and feature requests. To report a security issue privately, follow [SECURITY.md](SECURITY.md). The [governance policy](GOVERNANCE.md) describes how the project is maintained.
 
 ## License
 
