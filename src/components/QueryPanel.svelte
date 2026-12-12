@@ -82,13 +82,13 @@
   // so a delayed Cancel cannot terminate a replacement read.
   let previewSequence = 0;
   let previewRequest: { id: number; reviewing: boolean } | null = null;
-  let operationRequestId: number | null = null;
-  let cancelRequest: symbol | null = null;
+  let operationRequest: { id: number; kind: "export" | "write" } | null = null;
+  let cancelRequest = $state<symbol | null>(null);
 
   function setLoading(active: boolean): void {
     // A delayed Cancel error belongs only to the operation it targeted.
     cancelRequest = null;
-    if (!active) operationRequestId = null;
+    if (!active) operationRequest = null;
     loading = active;
   }
   let error = $state<string | null>(null);
@@ -241,6 +241,10 @@
     return loading;
   }
 
+  export function cancellationPending(): boolean {
+    return cancelRequest !== null && operationRequest?.kind === "export";
+  }
+
   function toMessage(e: unknown): string {
     if (typeof e === "string") return e;
     if (e instanceof Error) return e.message;
@@ -345,9 +349,9 @@
     clearOperationStatus();
     mutationMsg = null;
     try {
-      operationRequestId = allocateRequestId();
+      operationRequest = { id: allocateRequestId(), kind: "write" };
       const outcome = await executeMutation(
-        dialog.sessionId, dialog.sql, dialog.sql, typed, reviewId, operationRequestId,
+        dialog.sessionId, dialog.sql, dialog.sql, typed, reviewId, operationRequest.id,
       );
       if (!isCurrent(dialog.sessionId)) return;
       // rows_affected rendered honestly: the engine's changed-row count for
@@ -475,8 +479,9 @@
     }
     const target = previewRequest !== null
       ? { previewId: previewRequest.id }
-      : operationRequestId !== null ? { requestId: operationRequestId } : null;
+      : operationRequest !== null ? { requestId: operationRequest.id } : null;
     if (target === null) return;
+    if (operationRequest?.kind === "export") error = null;
     const request = Symbol();
     cancelRequest = request;
     try {
@@ -485,7 +490,10 @@
       // the renderer no longer owns the preview.
       if (isCurrent(sid) && !sessionClosing) onStatementExecuted?.();
     } catch (e) {
-      if (cancelRequest === request && isCurrent(sid) && !sessionClosing) error = toMessage(e);
+      if (cancelRequest === request && isCurrent(sid) && !sessionClosing) {
+        cancelRequest = null;
+        error = toMessage(e);
+      }
     }
   }
 
@@ -499,9 +507,11 @@
       // The native side opens the OS save dialog itself and natively
       // classifies the SQL first; a user cancel is the distinct
       // "cancelled" outcome, never an error (SPRINT-024 H2/M5).
-      operationRequestId = allocateRequestId();
-      const outcome = await exportQuery(sid, sql, exportFormat, operationRequestId);
+      operationRequest = { id: allocateRequestId(), kind: "export" };
+      const outcome = await exportQuery(sid, sql, exportFormat, operationRequest.id);
       if (!isCurrent(sid)) return;
+      // Publication can succeed even when a Cancel request failed.
+      error = null;
       if (outcome.status === "cancelled") {
         exportMsg = "Export cancelled.";
       } else {

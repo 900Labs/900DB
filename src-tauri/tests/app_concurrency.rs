@@ -21,6 +21,7 @@ use app::{BrowsePageRequest, Db900App, ExportFormat, ExportOutcome};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const LONG_QUERY: &str = "SELECT sum(a.id * b.id) FROM items a, items b";
+const REQUEST_BUSY: &str = "A Browse or Export request is in progress";
 const INSERT: &str = "INSERT INTO items VALUES (1025)";
 
 struct Pause {
@@ -155,6 +156,322 @@ fn assert_csv_export(result: ExportOutcome, expected: std::ops::RangeInclusive<u
     assert!(!summary.truncated);
 }
 
+fn open_session(app: &Db900App, path: &Path) -> String {
+    app.connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id
+}
+
+fn assert_synchronous_commands_busy(app: &Db900App, session: &str, expected: &str) {
+    let calls = [
+        app.with_synchronous_connection(session, || app.discover(session))
+            .map(|_| ()),
+        app.with_synchronous_connection(session, || app.describe_object(session, "items"))
+            .map(|_| ()),
+        app.with_synchronous_connection(session, || app.request_change_session(session))
+            .map(|_| ()),
+        app.with_synchronous_connection(session, || app.leave_change_session(session))
+            .map(|_| ()),
+    ];
+    for result in calls {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn cancel_ahead_of_dispatch_is_bounded_and_matches_only_that_session_and_request() {
+    let (_dir, path) = fixture();
+    let app = Db900App::with_hooks(
+        Arc::new(|_| panic!("early cancellation must precede the save picker")),
+        Arc::new(|_| true),
+    );
+    let session = open_session(&app, &path);
+    let other = open_session(&app, &path);
+
+    // Cancel can reach the core before Tauri polls the corresponding command.
+    for id in 2..=9 {
+        app.cancel_request(&session, id).unwrap();
+    }
+    app.cancel_request(&session, 2).unwrap();
+    let full = app.cancel_request(&session, 10).unwrap_err();
+    assert!(full
+        .to_string()
+        .contains("too many pending cancellation requests"));
+
+    let first = app
+        .prepare_browse_page(&session, browse_items(0), 1)
+        .unwrap();
+    assert_item_ids(&app.run_browse_page(first).unwrap().rows, 1..=100);
+    let unrelated = app.prepare_browse_page(&other, browse_items(0), 2).unwrap();
+    assert_item_ids(&app.run_browse_page(unrelated).unwrap().rows, 1..=100);
+
+    let page = app
+        .prepare_browse_page(&session, browse_items(1), 2)
+        .err()
+        .unwrap();
+    let export = app
+        .prepare_export_query(&session, LONG_QUERY.into(), ExportFormat::Csv, 3)
+        .err()
+        .unwrap();
+    for error in [page, export] {
+        assert_eq!(
+            error.to_string(),
+            "operation cancelled before SQLite execution"
+        );
+    }
+    assert!(app
+        .prepare_browse_page(&session, browse_items(1), 3)
+        .is_err());
+    app.cancel_request(&session, 10).unwrap(); // Consumed IDs freed capacity.
+    let retry = app
+        .prepare_browse_page(&session, browse_items(1), 11)
+        .unwrap();
+    assert_item_ids(&app.run_browse_page(retry).unwrap().rows, 101..=200);
+}
+
+#[test]
+fn browse_checks_column_name_bytes_before_reserving_a_worker() {
+    let (_dir, path) = fixture();
+    let name = "é".repeat(128); // Exactly 256 UTF-8 bytes.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            r#"ALTER TABLE items RENAME COLUMN id TO "{name}""#
+        ))
+        .unwrap();
+    let mut app = Db900App::new();
+    app.set_test_concurrency_cap(1);
+    let session = open_session(&app, &path);
+    let valid = BrowsePageRequest {
+        filter_column: Some(name.clone()),
+        filter_value: Some("42".into()),
+        sort_column: Some(name.clone()),
+        ..browse_items(0)
+    };
+    let mut filter = valid.clone();
+    filter.filter_column = Some(format!("{name}x"));
+    let mut sort = valid.clone();
+    sort.sort_column = Some(format!("{name}x"));
+    for (id, request) in [(1, filter), (2, sort)] {
+        let error = app
+            .prepare_browse_page(&session, request, id)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "browse refused: column name exceeds the name ceiling"
+        );
+        assert_eq!(app.supervisor_operation_state(&session), None);
+    }
+    let retry = app.prepare_browse_page(&session, valid, 3).unwrap();
+    assert_item_ids(&app.run_browse_page(retry).unwrap().rows, 42..=42);
+}
+
+#[test]
+fn clearing_activity_during_queued_or_running_browse_keeps_the_page_and_forgets_its_sql() {
+    let (dir, path) = fixture();
+    let app = Db900App::with_meta_dir(&dir.path().join("metadata"));
+    let session = open_session(&app, &path);
+    install_sqlite_pause(&app, &session, 250);
+    let initial = app
+        .browse_page_for_request(&session, browse_items(0), 1)
+        .unwrap();
+    assert_item_ids(&initial.rows, 1..=100);
+    let sql = app.list_history(10).unwrap()[0].sql.clone();
+
+    for (id, running) in [(2, false), (4, true)] {
+        let page = app
+            .prepare_browse_page(&session, browse_items(1), id)
+            .unwrap();
+        let delivered = if running {
+            let (pause, entered, release) = pause_gate();
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| with_pause(pause, || app.run_browse_page(page)));
+                entered
+                    .recv_timeout(DEADLINE)
+                    .expect("Browse entered SQLite");
+                app.clear_history().unwrap();
+                release.send(()).unwrap();
+                worker.join().unwrap().unwrap()
+            })
+        } else {
+            app.clear_history().unwrap();
+            app.run_browse_page(page).unwrap()
+        };
+        assert_item_ids(&delivered.rows, 101..=200);
+        assert_eq!(
+            app.supervisor_operation_state(&session),
+            Some(OperationState::Completed)
+        );
+        assert!(app.list_history(10).unwrap().is_empty());
+
+        let retry = app
+            .browse_page_for_request(&session, browse_items(1), id + 1)
+            .unwrap();
+        assert_item_ids(&retry.rows, 101..=200);
+        let history = app.list_history(10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sql, sql);
+        assert_eq!(history[0].outcome, "succeeded");
+    }
+}
+
+#[test]
+fn queued_browse_and_export_cancel_before_sqlite_or_the_picker_and_leave_sessions_reusable() {
+    let (dir, path) = fixture();
+    let mut app = Db900App::with_hooks_and_meta_dir(
+        Arc::new(|_| panic!("cancelled export opened the save picker")),
+        Arc::new(|_| true),
+        &dir.path().join("metadata"),
+    );
+    app.set_test_concurrency_cap(2);
+    let browsing = open_session(&app, &path);
+    let exporting = open_session(&app, &path);
+    let steps = Arc::new(AtomicUsize::new(0));
+    for session in [&browsing, &exporting] {
+        let counter = Arc::clone(&steps);
+        app.inspect_test_connection(session, |connection, _| {
+            connection
+                .progress_handler(
+                    1,
+                    Some(move || {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }),
+                )
+                .unwrap();
+        });
+    }
+
+    let page = app
+        .prepare_browse_page(&browsing, browse_items(1), 1)
+        .unwrap();
+    // A second job must fail on the same connection and return its slot.
+    let busy = app
+        .prepare_export_query(&browsing, LONG_QUERY.into(), ExportFormat::Csv, 2)
+        .err()
+        .unwrap();
+    assert!(busy
+        .to_string()
+        .contains("another operation is already running"));
+    let export = app
+        .prepare_export_query(&exporting, LONG_QUERY.into(), ExportFormat::Csv, 1)
+        .unwrap();
+    for session in [&browsing, &exporting] {
+        assert_synchronous_commands_busy(&app, session, REQUEST_BUSY);
+        app.cancel_matching(session, Some(1)).unwrap();
+        assert_eq!(
+            app.supervisor_operation_state(session),
+            Some(OperationState::Running)
+        );
+    }
+
+    app.cancel_request(&browsing, 1).unwrap();
+    assert_eq!(
+        app.supervisor_operation_state(&browsing),
+        Some(OperationState::CancelRequested)
+    );
+    assert_eq!(
+        app.supervisor_operation_state(&exporting),
+        Some(OperationState::Running)
+    );
+    app.cancel_request(&exporting, 1).unwrap();
+    assert_eq!(
+        app.supervisor_operation_state(&exporting),
+        Some(OperationState::CancelRequested)
+    );
+
+    let stopped_page = app.run_browse_page(page).unwrap_err();
+    let stopped_export = app.run_export_query(export).unwrap_err();
+    for error in [stopped_page, stopped_export] {
+        assert_eq!(
+            error.to_string(),
+            "operation cancelled before SQLite execution"
+        );
+    }
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    assert!(app.list_history(10).unwrap().is_empty());
+    for session in [&browsing, &exporting] {
+        assert_eq!(
+            app.supervisor_operation_state(session),
+            Some(OperationState::Canceled)
+        );
+        let schema = app
+            .with_synchronous_connection(session, || app.discover(session))
+            .unwrap();
+        assert_eq!(schema.objects[0].name, "items");
+        let before = steps.load(Ordering::Relaxed);
+        let retry = app
+            .prepare_browse_page(session, browse_items(1), 3)
+            .unwrap();
+        assert_item_ids(&app.run_browse_page(retry).unwrap().rows, 101..=200);
+        assert!(steps.load(Ordering::Relaxed) > before);
+    }
+}
+
+#[test]
+fn closing_a_session_keeps_its_shared_worker_slot_until_the_job_runs_or_drops() {
+    let (_dir, path) = fixture();
+    let mut app = Db900App::with_hooks(
+        Arc::new(|_| panic!("closed or refused export opened the save picker")),
+        Arc::new(|_| true),
+    );
+    app.set_test_concurrency_cap(1);
+    let browsing = open_session(&app, &path);
+    let exporting = open_session(&app, &path);
+    let previewing = open_session(&app, &path);
+    let page = app
+        .prepare_browse_page(&browsing, browse_items(0), 1)
+        .unwrap();
+    let operation = wait_for_lane(&app, &browsing, OperationLane::Interactive);
+    app.close_session(&browsing).unwrap();
+    // Closing releases the supervisor lane. Only the shared worker budget
+    // can still keep an unrelated session from dispatching another job.
+    let busy = app
+        .prepare_export_query(&exporting, LONG_QUERY.into(), ExportFormat::Csv, 1)
+        .err()
+        .unwrap();
+    assert!(busy.to_string().contains("shared worker limit"));
+    assert!(app.run_browse_page(page).is_err());
+    assert_eq!(
+        app.test_operation_state(operation),
+        Some(OperationState::Unknown)
+    );
+
+    let export = app
+        .prepare_export_query(&exporting, LONG_QUERY.into(), ExportFormat::Csv, 2)
+        .unwrap();
+    app.close_session(&exporting).unwrap();
+    let busy = app
+        .prepare_start_preview(&previewing, LONG_QUERY.into(), None)
+        .err()
+        .unwrap();
+    assert!(busy.to_string().contains("preview worker limit"));
+    assert!(app.run_export_query(export).is_err());
+
+    let dropped = app
+        .prepare_export_query(&previewing, LONG_QUERY.into(), ExportFormat::Csv, 1)
+        .unwrap();
+    drop(dropped);
+    assert_eq!(
+        app.supervisor_operation_state(&previewing),
+        Some(OperationState::Unknown)
+    );
+    let dropped = app
+        .prepare_browse_page(&previewing, browse_items(0), 2)
+        .unwrap();
+    drop(dropped);
+    assert_eq!(
+        app.supervisor_operation_state(&previewing),
+        Some(OperationState::Unknown)
+    );
+    let preview = app
+        .start_query(&previewing, "SELECT id FROM items ORDER BY id")
+        .unwrap();
+    assert_item_ids(&preview.rows, 1..=100);
+}
+
 #[test]
 fn request_ids_are_session_scoped_and_never_reused_after_refusal() {
     let (_dir, path) = fixture();
@@ -193,14 +510,14 @@ fn request_ids_are_session_scoped_and_never_reused_after_refusal() {
         .unwrap();
     assert_item_ids(&other_page.rows, 1..=100);
     install_sqlite_pause(&app, &session, 250);
+    let page = app
+        .prepare_browse_page(&session, browse_items(1), 3)
+        .unwrap();
     let (pause, entered, release) = pause_gate();
     thread::scope(|scope| {
-        let read = scope.spawn(|| {
-            with_pause(pause, || {
-                app.browse_page_for_request(&session, browse_items(1), 3)
-            })
-        });
+        let read = scope.spawn(|| with_pause(pause, || app.run_browse_page(page)));
         entered.recv_timeout(DEADLINE).expect("page entered SQLite");
+        assert_synchronous_commands_busy(&app, &session, REQUEST_BUSY);
         let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
         app.cancel_request(&other, 3).unwrap();
         assert_eq!(
@@ -337,16 +654,16 @@ fn csv_export_only_stops_for_matching_cancel_and_preserves_output() {
     let sql = "SELECT id FROM items WHERE id > 1 ORDER BY id";
     install_sqlite_pause(&app, &session, 250);
     for (request_id, matching) in [(3, true), (4, false)] {
+        let export = app
+            .prepare_export_query(&session, sql.into(), ExportFormat::Csv, request_id)
+            .unwrap();
         let (pause, entered, release) = pause_gate();
         thread::scope(|scope| {
-            let next = scope.spawn(|| {
-                with_pause(pause, || {
-                    app.export_query_for_request(&session, sql, ExportFormat::Csv, request_id)
-                })
-            });
+            let next = scope.spawn(|| with_pause(pause, || app.run_export_query(export)));
             entered
                 .recv_timeout(DEADLINE)
                 .expect("new export entered SQLite");
+            assert_synchronous_commands_busy(&app, &session, REQUEST_BUSY);
             let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
             let during = output_entries(&output);
             assert_eq!(during.len(), before.len() + 1);
@@ -557,6 +874,9 @@ fn reviewed_write_only_stops_for_matching_cancel_and_preserves_disk_and_history(
     assert!(app
         .execute_mutation_for_request(&session, sql, sql, None, &review, 3)
         .is_err());
+    // The early Cancel buffer is for async reads. This synchronous write
+    // has not even been reviewed when an unsolicited future ID arrives.
+    app.cancel_request(&session, 4).unwrap();
     let fresh = app
         .review_statement(&session, sql)
         .unwrap()
@@ -742,22 +1062,7 @@ fn synchronous_schema_and_mode_calls_refuse_queued_and_running_previews() {
     install_sqlite_pause(&app, &session, 1000);
 
     let assert_busy = || {
-        let calls = [
-            app.with_synchronous_connection(&session, || app.discover(&session))
-                .map(|_| ()),
-            app.with_synchronous_connection(&session, || app.describe_object(&session, "items"))
-                .map(|_| ()),
-            app.with_synchronous_connection(&session, || app.request_change_session(&session))
-                .map(|_| ()),
-            app.with_synchronous_connection(&session, || app.leave_change_session(&session))
-                .map(|_| ()),
-        ];
-        for result in calls {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("A query preview is in progress"));
-        }
+        assert_synchronous_commands_busy(&app, &session, "A query preview is in progress");
         assert_eq!(prompts.load(Ordering::Relaxed), 0);
         assert!(app
             .with_synchronous_connection(&other, || app.discover(&other))
@@ -821,15 +1126,20 @@ fn synchronous_schema_reservation_ends_a_refused_continuation_once() {
         entered
             .recv_timeout(DEADLINE)
             .expect("schema reserved the connection");
-        let error = app
-            .prepare_next_batch(&session, &token)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(
-            error.contains("A schema or session mode command is in progress"),
-            "{error}"
-        );
+        for refusal in [
+            app.prepare_browse_page(&session, browse_items(0), 1).err(),
+            app.prepare_export_query(&session, LONG_QUERY.into(), ExportFormat::Csv, 2)
+                .err(),
+            app.prepare_next_batch(&session, &token).err(),
+        ] {
+            let error = refusal
+                .expect("a worker bypassed the schema reservation")
+                .to_string();
+            assert!(
+                error.contains("A schema or session mode command is in progress"),
+                "{error}"
+            );
+        }
         release.send(()).unwrap();
         assert_eq!(schema.join().unwrap().unwrap().objects[0].name, "items");
     });

@@ -301,6 +301,143 @@ describe("query workspace commands", () => {
     expect(ipc.cancelOperation).not.toHaveBeenCalled();
   });
 
+  it.each([["Database", "Open object"], ["Data", "Browse"]])(
+    "%s → %s keeps a dispatched page visible and cancellable until it settles",
+    async (menu, command) => {
+      await connect();
+      let finishReview!: (review: StatementReview) => void;
+      let interruptPage!: (message: string) => void;
+      ipc.reviewStatement.mockReturnValueOnce(new Promise((resolve) => { finishReview = resolve; }));
+      ipc.browsePage.mockReturnValueOnce(new Promise((_, reject) => { interruptPage = reject; }));
+      ipc.cancelOperation.mockResolvedValueOnce(undefined);
+      await runQuery();
+      key(document.querySelector<HTMLElement>("[role='treeitem']")!, "Enter");
+      await settle();
+      const pageId = ipc.browsePage.mock.calls[0][7];
+
+      click(document.querySelector<HTMLElement>("#query-tab")!);
+      click(document.querySelectorAll<HTMLElement>("[role='treeitem'] .name")[1]);
+      await invokeFromMenu(menu, command);
+      expect(document.querySelector("#browse-tab")?.getAttribute("aria-selected")).toBe("true");
+      expect(document.querySelector(".browse-panel h2")?.textContent).toContain("synthetic_events");
+      expect(statusText()).toBe("Wait for the current page or cancel it before opening another object.");
+      expect(ipc.describeObject).not.toHaveBeenCalled();
+      expect(ipc.browsePage).toHaveBeenCalledTimes(1);
+
+      key(document.body, ".", { metaKey: true });
+      await flush();
+      expect(ipc.cancelOperation).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, { requestId: pageId });
+      expect(statusText()).toBe("Browse cancellation requested.");
+      interruptPage("The operation was interrupted.");
+      await settle();
+      expect(statusText()).toBeNull();
+      expect(document.querySelector(".browse-panel [role='alert']")?.textContent).toBe("The operation was interrupted.");
+      expect(ipc.describeObject).not.toHaveBeenCalled();
+      expect(ipc.browsePage).toHaveBeenCalledTimes(1);
+      finishReview(READ_REVIEW);
+      await settle();
+      expect(ipc.startQuery).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["Browse", "Export"])("lets %s retry a failed Cancel and waits for the actual interruption", async (kind) => {
+    await connect();
+    await runQuery();
+    let interrupt!: (message: string) => void;
+    const pending = new Promise<never>((_, reject) => { interrupt = reject; });
+    if (kind === "Browse") {
+      ipc.browsePage.mockReturnValueOnce(pending);
+      key(document.querySelector<HTMLElement>("[role='treeitem']")!, "Enter");
+    } else {
+      ipc.exportQuery.mockReturnValueOnce(pending);
+      key(textarea(), "e", { metaKey: true, shiftKey: true });
+    }
+    await settle();
+    const requestId = kind === "Browse"
+      ? ipc.browsePage.mock.calls[0][7]
+      : ipc.exportQuery.mock.calls[0][3];
+    const cancel = () => key(document.body, ".", { metaKey: true });
+    const alert = () => document.querySelector("[role='alert']")?.textContent;
+    ipc.cancelOperation
+      .mockRejectedValueOnce("Could not request cancellation.")
+      .mockResolvedValueOnce(undefined);
+
+    cancel();
+    await flush();
+    expect(statusText()).toBeNull();
+    expect(alert()).toBe("Could not request cancellation.");
+
+    cancel();
+    await settle();
+    expect(ipc.cancelOperation.mock.calls).toEqual([
+      [RO_SESSION.session_id, { requestId }],
+      [RO_SESSION.session_id, { requestId }],
+    ]);
+    expect(alert()).toBeUndefined();
+    expect(statusText()).toBe(kind + " cancellation requested.");
+    expect(document.querySelector("footer [role='status']")?.getAttribute("aria-live")).toBe("polite");
+
+    interrupt("The operation was interrupted.");
+    await flush();
+    expect(statusText()).toBeNull();
+    expect(alert()).toBe("The operation was interrupted.");
+    expect(document.querySelector(".export-msg")).toBeNull();
+    cancel();
+    expect(ipc.cancelOperation).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps overlapping cancellation notices separate and clears failed attempts on success", async () => {
+    await connect();
+    await runQuery();
+    let finishPage!: (page: BrowsePage) => void;
+    let finishExport!: (outcome: ExportOutcome) => void;
+    ipc.browsePage.mockReturnValueOnce(new Promise((resolve) => { finishPage = resolve; }));
+    ipc.exportQuery.mockReturnValueOnce(new Promise((resolve) => { finishExport = resolve; }));
+    let failExportCancel!: (message: string) => void;
+    let failPageCancel!: (message: string) => void;
+    ipc.cancelOperation
+      .mockReturnValueOnce(new Promise((_, reject) => { failExportCancel = reject; }))
+      .mockReturnValueOnce(new Promise((_, reject) => { failPageCancel = reject; }));
+
+    key(textarea(), "e", { metaKey: true, shiftKey: true });
+    await flush();
+    key(textarea(), ".", { metaKey: true });
+    const item = document.querySelector<HTMLElement>("[role='treeitem']")!;
+    key(item, "Enter");
+    await settle();
+    key(item, ".", { metaKey: true });
+    await flush();
+    const notices = () => Array.from(document.querySelectorAll("footer [role='status']"), (el) => el.textContent);
+    expect(notices()).toEqual(expect.arrayContaining([
+      "Browse cancellation requested.", "Export cancellation requested.",
+    ]));
+
+    failExportCancel("Could not request export cancellation.");
+    await flush();
+    expect(notices()).toEqual(["Browse cancellation requested."]);
+    expect(document.querySelector(".query-panel [role='alert']")).not.toBeNull();
+    finishExport({
+      status: "completed",
+      summary: { rows_written: 7, bytes_written: 513, format: "Csv", truncated: false },
+    });
+    await flush();
+    expect(queryAnnouncement()?.textContent).toBe("Exported 7 rows (513 bytes).");
+    expect(document.querySelector(".query-panel [role='alert']")).toBeNull();
+    expect(notices()).toEqual(["Browse cancellation requested."]);
+
+    failPageCancel("Could not request page cancellation.");
+    await flush();
+    expect(notices()).toHaveLength(0);
+    expect(document.querySelector(".browse-panel [role='alert']")).not.toBeNull();
+    finishPage({
+      object_name: "synthetic_events", columns: ["id"], rows: QUERY_ROWS, page: 0,
+      page_size: 100, truncated: false, paging: "unstable", total_known: false,
+    });
+    await flush();
+    expect(document.querySelector(".browse-panel [role='alert']")).toBeNull();
+    expect(document.querySelectorAll(".browse-panel [role='gridcell']")).toHaveLength(2);
+  });
+
   it("keeps distinct Browse, export and write Cancel targets across Clear and Blank query", async () => {
     await connect({ ...RO_SESSION, read_only: false });
     await runQuery();
@@ -323,6 +460,8 @@ describe("query workspace commands", () => {
     expect(Number.isSafeInteger(browseId)).toBe(true);
     expect(browseId).toBeGreaterThan(0);
     key(item, ".", { metaKey: true });
+    await flush();
+    expect(statusText()).toBe("Browse cancellation requested.");
     finishPage({
       object_name: "synthetic_events", columns: ["id"], rows: [], page: 0,
       page_size: 100, truncated: false, paging: "unstable", total_known: false,
@@ -337,10 +476,14 @@ describe("query workspace commands", () => {
     await invokeFromMenu("Query", "Clear result");
     expect(document.querySelector(".query-panel [role='gridcell']")).toBeNull();
     key(textarea(), ".", { metaKey: true });
+    await flush();
+    expect(statusText()).toBe("Export cancellation requested.");
     const exportId = ipc.exportQuery.mock.calls[0][3];
     expect(exportId).toBe(browseId + 1);
     finishExport({ status: "cancelled" });
     await settle();
+    expect(statusText()).toBeNull();
+    expect(queryAnnouncement()?.textContent).toBe("Export cancelled.");
 
     const sql = "DELETE FROM synthetic_events WHERE id = 7";
     textarea().value = sql;
@@ -369,6 +512,7 @@ describe("query workspace commands", () => {
     ]);
     rejectOldCancel(new Error("obsolete export cancellation failure"));
     await settle();
+    expect(statusText()).toBeNull();
     expect(document.querySelector(".query-panel [role='alert']")).toBeNull();
     finishWrite({ rows_affected: 0 });
     await settle();

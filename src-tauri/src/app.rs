@@ -437,7 +437,7 @@ struct SessionEntry {
     state: Mutex<SessionActivity>,
 }
 
-/// Excludes preview admission while a synchronous schema or mode command can
+/// Excludes worker admission while a synchronous schema or mode command can
 /// use SQLite. Holding this reservation never holds a mutex across the command.
 struct SynchronousConnectionAccess(Arc<SessionEntry>);
 
@@ -455,6 +455,21 @@ impl SessionEntry {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WorkerKind {
+    Preview,
+    BrowseOrExport,
+}
+
+// Tauri can dispatch synchronous Cancel before polling an async command.
+// Store exact IDs only. A future Cancel must not advance the request watermark.
+const EARLY_CANCEL_LIMIT: usize = 8;
+
+enum RequestDispatch {
+    Worker,
+    Synchronous,
+}
+
 struct SessionActivity {
     /// Close takes the connection out of the session. A worker that already
     /// holds a reference must recheck this slot before using SQLite.
@@ -462,10 +477,13 @@ struct SessionActivity {
     interactive: Option<ActiveOperation>,
     metadata: Option<ActiveOperation>,
     synchronous_connection_accesses: usize,
+    /// Set only while the interactive lane belongs to a blocking worker.
+    worker: Option<WorkerKind>,
     /// One watermark shared by Browse, Export and mutations. Keep it even
     /// after a request fails so its ID cannot be assigned to different work.
     latest_request_id: u64,
     request_cancelled_before_admission: bool,
+    early_cancels: Vec<u64>,
     /// Published and cleared while holding the SQLite connection lock.
     sqlite_owner: Option<(OperationId, SqliteInterruptHandle)>,
     mode_revision: u64,
@@ -522,7 +540,6 @@ struct PendingWriteReview {
 #[derive(Default)]
 struct PreviewState {
     generation: u64,
-    active: Option<OperationId>,
     pending: Option<ActiveRead>,
     reviewed: Option<ReviewedPreview>,
     /// The latest pending token retired by Cancel; bounded to one per session.
@@ -587,9 +604,9 @@ struct ActiveRead {
 
 /// Holds one dispatch slot until its worker returns or the queued job drops.
 /// Closing a session can retire the supervisor operation before that happens.
-struct PreviewWorkerSlot(Arc<Mutex<ConcurrencyBudget>>);
+struct WorkerSlot(Arc<Mutex<ConcurrencyBudget>>);
 
-impl Drop for PreviewWorkerSlot {
+impl Drop for WorkerSlot {
     fn drop(&mut self) {
         self.0
             .lock()
@@ -599,20 +616,32 @@ impl Drop for PreviewWorkerSlot {
 }
 
 pub(crate) struct PreparedPreview {
-    registration: PreviewRegistration,
+    registration: WorkerRegistration,
     session_id: String,
     generation: u64,
     read: ActiveRead,
-    _worker_slot: PreviewWorkerSlot,
 }
 
-struct PreviewRegistration {
+pub(crate) struct PreparedBrowse {
+    registration: WorkerRegistration,
+    spec: BrowseSpec,
+    history_epoch: u64,
+}
+
+pub(crate) struct PreparedExport {
+    registration: WorkerRegistration,
+    sql: String,
+    format: ExportFormat,
+}
+
+struct WorkerRegistration {
+    _worker_slot: WorkerSlot,
     entry: Arc<SessionEntry>,
     operation: ActiveOperation,
     supervisor: Arc<Mutex<Supervisor>>,
 }
 
-impl Drop for PreviewRegistration {
+impl Drop for WorkerRegistration {
     fn drop(&mut self) {
         // Normal completion clears the lane. If the task is dropped or unwinds
         // before settlement, only retire this exact operation.
@@ -629,7 +658,7 @@ impl Drop for PreviewRegistration {
                 let _ = supervisor.invalidate(id);
             }
             state.interactive = None;
-            state.preview.active = None;
+            state.worker = None;
             if state
                 .sqlite_owner
                 .as_ref()
@@ -657,7 +686,7 @@ impl Drop for PreviewRegistration {
 /// [`Db900App::with_hooks`] replaces them.
 pub struct Db900App {
     supervisor: Arc<Mutex<Supervisor>>,
-    preview_workers: Arc<Mutex<ConcurrencyBudget>>,
+    read_workers: Arc<Mutex<ConcurrencyBudget>>,
     sessions: Mutex<HashMap<String, Arc<SessionEntry>>>,
     /// Serializes opening SQLite files with the final export check and rename.
     /// Never held while acquiring a connection, session or supervisor lock.
@@ -671,8 +700,8 @@ pub struct Db900App {
     /// process; a plain `Mutex` keeps the type `Send + Sync`. The store's
     /// lock is a LEAF: it is never held while acquiring another lock.
     meta: Mutex<Option<MetaStore>>,
-    /// Advances with a successful clear under the metadata lock. A preview
-    /// that began before the clear cannot write a new history entry afterward.
+    /// Advances with a successful clear under the metadata lock. Pending
+    /// Query previews and Browse pages cannot restore the cleared history.
     history_epoch: AtomicU64,
     /// session-id string -> typed id, so tests can observe supervisor state
     /// even after `close_session` removed the entry (test-only).
@@ -833,7 +862,7 @@ impl Db900App {
         let workspace = meta_dir.map(|dir| dir.join(DB_FILE_NAME));
         Db900App {
             supervisor: Arc::new(Mutex::new(Supervisor::new())),
-            preview_workers: Arc::new(Mutex::new(ConcurrencyBudget::from_runtime())),
+            read_workers: Arc::new(Mutex::new(ConcurrencyBudget::from_runtime())),
             sessions: Mutex::new(HashMap::new()),
             export_protection: Mutex::new(ExportProtection::new(workspace.as_deref())),
             next_review: AtomicU64::new(1),
@@ -905,8 +934,10 @@ impl Db900App {
                         interactive: None,
                         metadata: None,
                         synchronous_connection_accesses: 0,
+                        worker: None,
                         latest_request_id: 0,
                         request_cancelled_before_admission: false,
+                        early_cancels: Vec::new(),
                         sqlite_owner: None,
                         mode_revision: 0,
                         preview: PreviewState::default(),
@@ -943,8 +974,8 @@ impl Db900App {
         Ok(ConnectOutcome::Connected { session })
     }
 
-    /// Apply to synchronous IPCs that can otherwise wait for a preview's SQLite
-    /// connection on the WebView dispatcher. Preview admission checks the same
+    /// Apply to synchronous IPCs that can otherwise wait for a worker's SQLite
+    /// connection on the WebView dispatcher. Worker admission checks the same
     /// state lock, so it cannot acquire the connection after this check.
     pub(crate) fn with_synchronous_connection<T>(
         &self,
@@ -955,11 +986,14 @@ impl Db900App {
         {
             let mut state = entry.activity();
             state.connection()?;
-            if state.preview.active.is_some() {
-                return Err(AppError::new(
-                    "A query preview is in progress. Cancel it or wait for it to finish, then try again."
-                        .into(),
-                ));
+            if let Some(worker) = state.worker {
+                let message = match worker {
+                    WorkerKind::Preview => "A query preview is in progress.",
+                    WorkerKind::BrowseOrExport => "A Browse or Export request is in progress.",
+                };
+                return Err(AppError::new(format!(
+                    "{message} Cancel it or wait for it to finish, then try again."
+                )));
             }
             state.synchronous_connection_accesses += 1;
         }
@@ -1098,7 +1132,7 @@ impl Db900App {
             state.preview.reset();
             operation
         };
-        let result = self.run_registered(&entry, operation, |active| {
+        let result = self.run_registered(&entry, &operation, |active| {
             self.read_batch(&entry, active, sql, 0, &DEFAULT_LIMITS)
         })?;
         // SPRINT-026: record the executed read NATIVELY (no exception for
@@ -1134,7 +1168,12 @@ impl Db900App {
         let mut state = entry.activity();
         state.connection()?;
         state.preview.check_reviewed_start(preview_id)?;
-        let (operation, worker_slot) = self.admit_preview(&entry, &mut state, preview_id)?;
+        let registration = self.admit_worker(
+            &entry,
+            &mut state,
+            WorkerKind::Preview,
+            CancellationTarget::for_preview(preview_id),
+        )?;
         if let Some(review) = state.preview.matching_review(preview_id) {
             review.state = ReviewedPreviewState::Retired;
         }
@@ -1148,7 +1187,12 @@ impl Db900App {
             history_epoch: self.history_epoch.load(Ordering::Relaxed),
         };
         drop(state);
-        Ok(self.prepared_preview(entry, operation, session_id, generation, read, worker_slot))
+        Ok(PreparedPreview {
+            registration,
+            session_id: session_id.to_owned(),
+            generation,
+            read,
+        })
     }
 
     /// Consume exactly the continuation issued for this session and batch.
@@ -1179,7 +1223,12 @@ impl Db900App {
             .pending
             .as_ref()
             .and_then(|read| read.preview_id);
-        let admission = self.admit_preview(&entry, &mut state, preview_id);
+        let admission = self.admit_worker(
+            &entry,
+            &mut state,
+            WorkerKind::Preview,
+            CancellationTarget::for_preview(preview_id),
+        );
         let read = state
             .preview
             .pending
@@ -1188,14 +1237,12 @@ impl Db900App {
         let generation = state.preview.reset();
         drop(state);
         match admission {
-            Ok((operation, worker_slot)) => Ok(self.prepared_preview(
-                entry,
-                operation,
-                session_id,
+            Ok(registration) => Ok(PreparedPreview {
+                registration,
+                session_id: session_id.to_owned(),
                 generation,
                 read,
-                worker_slot,
-            )),
+            }),
             Err(error) => {
                 // A failed pull ends the renderer's Run. Retire this token
                 // with one terminal outcome even when SQLite was never started.
@@ -1205,57 +1252,53 @@ impl Db900App {
         }
     }
 
-    fn admit_preview(
+    /// Reserve both the shared dispatch slot and this session's interactive
+    /// lane before queueing work. The registration owns both until settlement.
+    fn admit_worker(
         &self,
-        entry: &SessionEntry,
+        entry: &Arc<SessionEntry>,
         state: &mut SessionActivity,
-        preview_id: Option<u64>,
-    ) -> Result<(ActiveOperation, PreviewWorkerSlot), AppError> {
+        worker: WorkerKind,
+        target: CancellationTarget,
+    ) -> Result<WorkerRegistration, AppError> {
         if state.synchronous_connection_accesses != 0 {
             return Err(AppError::new(
                 "A schema or session mode command is in progress. Wait for it to finish, then try again."
                     .into(),
             ));
         }
-        let worker_slot = self.reserve_preview_worker()?;
-        let operation = self.start_read_operation(entry, state, preview_id)?;
-        state.preview.active = Some(operation.operation);
-        Ok((operation, worker_slot))
-    }
-
-    fn reserve_preview_worker(&self) -> Result<PreviewWorkerSlot, AppError> {
-        let mut budget = self
-            .preview_workers
-            .lock()
-            .expect("preview worker budget poisoned");
-        if !budget.try_acquire() {
-            return Err(AppError::new(
-                "operation refused: the preview worker limit is reached; wait for a running preview to finish".into(),
-            ));
-        }
-        Ok(PreviewWorkerSlot(Arc::clone(&self.preview_workers)))
-    }
-
-    fn prepared_preview(
-        &self,
-        entry: Arc<SessionEntry>,
-        operation: ActiveOperation,
-        session_id: &str,
-        generation: u64,
-        read: ActiveRead,
-        worker_slot: PreviewWorkerSlot,
-    ) -> PreparedPreview {
-        PreparedPreview {
-            registration: PreviewRegistration {
-                entry,
-                operation,
-                supervisor: Arc::clone(&self.supervisor),
-            },
-            session_id: session_id.to_owned(),
-            generation,
-            read,
+        let worker_slot = self.reserve_worker(worker)?;
+        let operation = self.start_operation(
+            entry,
+            state,
+            OperationLane::Interactive,
+            OperationKind::Read,
+            target,
+        )?;
+        state.worker = Some(worker);
+        Ok(WorkerRegistration {
+            entry: Arc::clone(entry),
+            operation,
+            supervisor: Arc::clone(&self.supervisor),
             _worker_slot: worker_slot,
+        })
+    }
+
+    fn reserve_worker(&self, worker: WorkerKind) -> Result<WorkerSlot, AppError> {
+        let mut budget = self
+            .read_workers
+            .lock()
+            .expect("read worker budget poisoned");
+        if !budget.try_acquire() {
+            let limit = match worker {
+                WorkerKind::Preview => "preview worker limit",
+                WorkerKind::BrowseOrExport => "shared worker limit",
+            };
+            return Err(AppError::new(format!(
+                "operation refused: the {limit} is reached; wait for a running operation to finish"
+            )));
         }
+        Ok(WorkerSlot(Arc::clone(&self.read_workers)))
     }
 
     /// Each pull re-executes the original SQL and skips delivered rows.
@@ -1266,9 +1309,8 @@ impl Db900App {
             session_id,
             generation,
             mut read,
-            _worker_slot,
         } = preview;
-        let PreviewRegistration {
+        let WorkerRegistration {
             entry, operation, ..
         } = &registration;
         let mut limits = preview_pull_limits();
@@ -1343,25 +1385,55 @@ impl Db900App {
     /// One generated browse page of up to 100 rows. Identifiers are adapter-quoted;
     /// filter values are bound. Offset paging is labeled unstable. Never
     /// runs `COUNT(*)`.
+    #[allow(dead_code)] // Synchronous entry point for the benchmark and native fixtures.
     pub fn browse_page_for_request(
         &self,
         session_id: &str,
         request: BrowsePageRequest,
         request_id: u64,
     ) -> Result<BrowsePage, AppError> {
-        self.browse_page_with_target(session_id, request, CancellationTarget::Request(request_id))
+        let browse = self.prepare_browse_page(session_id, request, request_id)?;
+        self.run_browse_page(browse)
     }
 
-    fn browse_page_with_target(
+    pub(crate) fn prepare_browse_page(
+        &self,
+        session_id: &str,
+        request: BrowsePageRequest,
+        request_id: u64,
+    ) -> Result<PreparedBrowse, AppError> {
+        self.prepare_browse_with_target(
+            session_id,
+            request,
+            CancellationTarget::Request(request_id),
+        )
+    }
+
+    fn prepare_browse_with_target(
         &self,
         session_id: &str,
         request: BrowsePageRequest,
         target: CancellationTarget,
-    ) -> Result<BrowsePage, AppError> {
-        let entry = self.begin_request(session_id, target)?;
+    ) -> Result<PreparedBrowse, AppError> {
+        let history_epoch = self.history_epoch.load(Ordering::Relaxed);
+        let entry = self.begin_request(session_id, target, RequestDispatch::Worker)?;
         if request.object_name.is_empty() || request.object_name.len() > OBJECT_NAME_MAX {
             return Err(AppError::new(
                 "browse refused: object name is empty or exceeds the name ceiling".to_string(),
+            ));
+        }
+        // Match the column ceiling in describe_object before queueing
+        // renderer-supplied names for a blocking worker.
+        if [
+            request.filter_column.as_deref(),
+            request.sort_column.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|name| name.len() > OBJECT_NAME_MAX)
+        {
+            return Err(AppError::new(
+                "browse refused: column name exceeds the name ceiling".into(),
             ));
         }
         let Some(direction) = SortDirection::parse(request.sort_direction.as_deref()) else {
@@ -1377,34 +1449,47 @@ impl Db900App {
             }
         }
 
-        let name = request.object_name;
-        let filter_column = request.filter_column;
-        let filter_value = request.filter_value;
-        let sort_column = request.sort_column;
-        let page = request.page;
-        let (page_result, compiled_sql) = self.run_supervised(
+        let registration = self.admit_worker(
             &entry,
-            OperationLane::Interactive,
-            OperationKind::Read,
+            &mut entry.activity(),
+            WorkerKind::BrowseOrExport,
             target,
-            |conn, active| {
+        )?;
+        let spec = BrowseSpec {
+            schema: Some("main".to_string()),
+            object_name: request.object_name,
+            filter_column: request.filter_column,
+            filter_value: request.filter_value,
+            sort_column: request.sort_column,
+            sort_direction: direction,
+            page: request.page,
+        };
+        Ok(PreparedBrowse {
+            registration,
+            spec,
+            history_epoch,
+        })
+    }
+
+    pub(crate) fn run_browse_page(&self, browse: PreparedBrowse) -> Result<BrowsePage, AppError> {
+        let PreparedBrowse {
+            registration,
+            spec,
+            history_epoch,
+        } = browse;
+        let WorkerRegistration {
+            entry, operation, ..
+        } = &registration;
+        let (page_result, compiled_sql) = self.run_registered(entry, operation, |active| {
+            self.run_sqlite(entry, active, |conn| {
                 let obj = DatabaseObject {
-                    name: name.clone(),
+                    name: spec.object_name.clone(),
                     kind: ObjectKind::Table,
-                    schema: Some("main".to_string()),
+                    schema: spec.schema.clone(),
                 };
                 let descriptor = SqliteAdapter
                     .describe(conn, &obj)
                     .map_err(|e| sqlite_error("describe", e))?;
-                let spec = BrowseSpec {
-                    schema: Some("main".to_string()),
-                    object_name: name.clone(),
-                    filter_column: filter_column.clone(),
-                    filter_value: filter_value.clone(),
-                    sort_column: sort_column.clone(),
-                    sort_direction: direction,
-                    page,
-                };
                 let compiled = compile_browse(&spec, &descriptor.columns)
                     .map_err(|e| sqlite_error("browse", e))?;
                 let mut limits = preview_pull_limits();
@@ -1420,10 +1505,10 @@ impl Db900App {
                 entry.activity().browse_offsets = offsets;
                 Ok((
                     BrowsePage {
-                        object_name: name.clone(),
+                        object_name: spec.object_name,
                         columns: batch.columns,
                         rows: batch.envelope.rows.into_iter().map(|r| r.values).collect(),
-                        page,
+                        page: spec.page,
                         page_size: compiled.page_size as u32,
                         truncated: batch.truncated,
                         paging: compiled.paging.to_string(),
@@ -1431,13 +1516,13 @@ impl Db900App {
                     },
                     compiled.sql,
                 ))
-            },
-        )?;
+            })
+        })?;
         self.record_history(
             &compiled_sql,
             HISTORY_KIND_READ,
             HISTORY_OUTCOME_SUCCEEDED,
-            None,
+            Some(history_epoch),
         );
         Ok(page_result)
     }
@@ -1456,6 +1541,14 @@ impl Db900App {
             self.cancel_registered(&entry, &state, active);
         } else if request_id == state.latest_request_id {
             state.request_cancelled_before_admission = true;
+        } else if request_id > state.latest_request_id && !state.early_cancels.contains(&request_id)
+        {
+            if state.early_cancels.len() == EARLY_CANCEL_LIMIT {
+                return Err(AppError::new(
+                    "too many pending cancellation requests; try Cancel again".into(),
+                ));
+            }
+            state.early_cancels.push(request_id);
         }
         Ok(())
     }
@@ -1536,6 +1629,7 @@ impl Db900App {
     ///
     /// The query is streamed one row at a time through the existing M0-08
     /// export pipeline. Only a completed temporary file replaces the destination.
+    #[allow(dead_code)] // Synchronous entry point for native fixtures.
     pub fn export_query_for_request(
         &self,
         session_id: &str,
@@ -1543,7 +1637,18 @@ impl Db900App {
         format: ExportFormat,
         request_id: u64,
     ) -> Result<ExportOutcome, AppError> {
-        self.export_query_with_target(
+        let export = self.prepare_export_query(session_id, sql.to_owned(), format, request_id)?;
+        self.run_export_query(export)
+    }
+
+    pub(crate) fn prepare_export_query(
+        &self,
+        session_id: &str,
+        sql: String,
+        format: ExportFormat,
+        request_id: u64,
+    ) -> Result<PreparedExport, AppError> {
+        self.prepare_export_with_target(
             session_id,
             sql,
             format,
@@ -1551,20 +1656,20 @@ impl Db900App {
         )
     }
 
-    fn export_query_with_target(
+    fn prepare_export_with_target(
         &self,
         session_id: &str,
-        sql: &str,
+        sql: String,
         format: ExportFormat,
         target: CancellationTarget,
-    ) -> Result<ExportOutcome, AppError> {
-        let entry = self.begin_request(session_id, target)?;
+    ) -> Result<PreparedExport, AppError> {
+        let entry = self.begin_request(session_id, target, RequestDispatch::Worker)?;
         if sql.len() > DEFAULT_LIMITS.cell_string_max {
             return Err(AppError::new(
                 "export refused: statement text exceeds the bounded-input ceiling".to_string(),
             ));
         }
-        let classification = classify(sql);
+        let classification = classify(&sql);
         if classification.class != StatementClass::ReadOnly || classification.multi_statement {
             return Err(AppError::new(
                 "export refused: only a single read-only SELECT/WITH/VALUES/EXPLAIN \
@@ -1574,27 +1679,52 @@ impl Db900App {
             ));
         }
 
-        let operation = self.start_operation(
+        let registration = self.admit_worker(
             &entry,
             &mut entry.activity(),
-            OperationLane::Interactive,
-            OperationKind::Read,
+            WorkerKind::BrowseOrExport,
             target,
         )?;
+        Ok(PreparedExport {
+            registration,
+            sql,
+            format,
+        })
+    }
+
+    pub(crate) fn run_export_query(
+        &self,
+        export: PreparedExport,
+    ) -> Result<ExportOutcome, AppError> {
+        let PreparedExport {
+            registration,
+            sql,
+            format,
+        } = export;
+        let WorkerRegistration {
+            entry, operation, ..
+        } = &registration;
+        // A queued cancellation must not open the picker. A cancellation
+        // during the dialog is checked again by run_registered before I/O.
+        if let Err(error) = operation.check_cancellation() {
+            let result = Err(error);
+            self.finish_registered(&mut entry.activity(), operation, &result);
+            return result;
+        }
         let default_name = match format {
             ExportFormat::Csv => "export.csv",
             ExportFormat::Ndjson => "export.ndjson",
         };
         let Some(path) = (self.save_dialog)(default_name) else {
             let mut state = entry.activity();
-            self.cancel_registered(&entry, &state, &operation);
+            self.cancel_registered(entry, &state, operation);
             let result = Err::<(), _>(AppError::cancelled("export cancelled"));
-            self.finish_registered(&mut state, &operation, &result);
+            self.finish_registered(&mut state, operation, &result);
             return Ok(ExportOutcome::Cancelled);
         };
 
-        let summary = self.run_registered(&entry, operation, |active| {
-            self.run_sqlite(&entry, active, |conn| {
+        let summary = self.run_registered(entry, operation, |active| {
+            self.run_sqlite(entry, active, |conn| {
                 self.lock_export_protection()
                     .check(&path)
                     .map_err(|error| export_error("open", error))?;
@@ -1602,12 +1732,12 @@ impl Db900App {
                     ExportFormat::Csv => {
                         let writer = StreamingWriter::open(&path, CsvEncoder::new())
                             .map_err(|error| export_error("open", error))?;
-                        self.run_export(conn, sql, writer, &active.cancel)
+                        self.run_export(conn, &sql, writer, &active.cancel)
                     }
                     ExportFormat::Ndjson => {
                         let writer = StreamingWriter::open(&path, NdjsonEncoder)
                             .map_err(|error| export_error("open", error))?;
-                        self.run_export(conn, sql, writer, &active.cancel)
+                        self.run_export(conn, &sql, writer, &active.cancel)
                     }
                 }
             })
@@ -1632,6 +1762,7 @@ impl Db900App {
                 .ok_or_else(|| AppError::new("unknown session".into()))?;
             state.preview.reset();
             state.pending_write = None;
+            state.early_cancels.clear();
             for active in [&state.interactive, &state.metadata].into_iter().flatten() {
                 active.cancel.store(true, Ordering::Release);
             }
@@ -1692,7 +1823,7 @@ impl Db900App {
         run: impl FnOnce(&mut DbConnection, &ActiveOperation) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
         let active = self.start_operation(entry, &mut entry.activity(), lane, kind, target)?;
-        self.run_registered(entry, active, |active| {
+        self.run_registered(entry, &active, |active| {
             self.run_sqlite(entry, active, |conn| run(conn, active))
         })
     }
@@ -1745,11 +1876,11 @@ impl Db900App {
     fn run_registered<T>(
         &self,
         entry: &SessionEntry,
-        active: ActiveOperation,
+        active: &ActiveOperation,
         run: impl FnOnce(&ActiveOperation) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
-        let result = active.check_cancellation().and_then(|()| run(&active));
-        self.finish_registered(&mut entry.activity(), &active, &result);
+        let result = active.check_cancellation().and_then(|()| run(active));
+        self.finish_registered(&mut entry.activity(), active, &result);
         result
     }
 
@@ -1780,8 +1911,8 @@ impl Db900App {
             _ => {}
         }
         *state.lane(active.lane) = None;
-        if state.preview.active == Some(operation) {
-            state.preview.active = None;
+        if active.lane == OperationLane::Interactive {
+            state.worker = None;
         }
     }
 
@@ -1820,7 +1951,7 @@ impl Db900App {
 
     /// Inner export loop: iterate rusqlite rows one at a time, write each to the
     /// streaming writer, finalize on completion. The connection lock is held for
-    /// the export duration (acceptable for a synchronous spike). Each row is
+    /// the export duration, with Cancel available independently. Each row is
     /// mapped to a `Row` via the REAL M0-07 value mapper and dropped before the
     /// next pull, preserving the streaming O(batch) memory bound.
     ///
@@ -1953,6 +2084,7 @@ impl Db900App {
         &self,
         session_id: &str,
         target: CancellationTarget,
+        dispatch: RequestDispatch,
     ) -> Result<Arc<SessionEntry>, AppError> {
         let entry = self.session_entry(session_id)?;
         if let CancellationTarget::Request(id) = target {
@@ -1965,7 +2097,12 @@ impl Db900App {
                 ));
             }
             state.latest_request_id = id;
-            state.request_cancelled_before_admission = false;
+            // Only a worker command can be overtaken before its first poll.
+            // Retire all older IDs, including on validation or admission failure.
+            state.request_cancelled_before_admission =
+                matches!(dispatch, RequestDispatch::Worker) && state.early_cancels.contains(&id);
+            state.early_cancels.retain(|pending| *pending > id);
+            state.check_request(target)?;
         }
         Ok(entry)
     }
@@ -2220,7 +2357,7 @@ impl Db900App {
         review_id: &str,
         target: CancellationTarget,
     ) -> Result<MutationOutcome, AppError> {
-        let entry = self.begin_request(session_id, target)?;
+        let entry = self.begin_request(session_id, target, RequestDispatch::Synchronous)?;
         // (0) Bounded input, mirroring review_statement's refusal: the
         // statement text is untrusted; refuse it BEFORE the classifier (or
         // any other rule) runs.
@@ -2310,7 +2447,7 @@ impl Db900App {
             }
             self.start_operation(&entry, &mut state, OperationLane::Interactive, kind, target)?
         };
-        self.run_registered(&entry, operation, |active| {
+        self.run_registered(&entry, &operation, |active| {
             // (6) NATIVE user factor (H4): the dialog text carries the EXACT
             // statement for human verification. Declined -> refused, nothing
             // executed (and nothing recorded in history — it never ran).
@@ -2421,10 +2558,10 @@ impl Db900App {
         sql: &str,
         kind: &'static str,
         outcome: &'static str,
-        preview_epoch: Option<u64>,
+        started_epoch: Option<u64>,
     ) {
         let mut meta = self.meta.lock().expect("meta store mutex poisoned");
-        if preview_epoch.is_some_and(|epoch| epoch != self.history_epoch.load(Ordering::Relaxed)) {
+        if started_epoch.is_some_and(|epoch| epoch != self.history_epoch.load(Ordering::Relaxed)) {
             return;
         }
         if let Some(store) = meta.as_mut() {
@@ -2543,7 +2680,9 @@ impl Db900App {
         session_id: &str,
         request: BrowsePageRequest,
     ) -> Result<BrowsePage, AppError> {
-        self.browse_page_with_target(session_id, request, CancellationTarget::Legacy)
+        let browse =
+            self.prepare_browse_with_target(session_id, request, CancellationTarget::Legacy)?;
+        self.run_browse_page(browse)
     }
 
     pub fn export_query(
@@ -2552,7 +2691,13 @@ impl Db900App {
         sql: &str,
         format: ExportFormat,
     ) -> Result<ExportOutcome, AppError> {
-        self.export_query_with_target(session_id, sql, format, CancellationTarget::Legacy)
+        let export = self.prepare_export_with_target(
+            session_id,
+            sql.to_owned(),
+            format,
+            CancellationTarget::Legacy,
+        )?;
+        self.run_export_query(export)
     }
 
     pub fn execute_mutation(
@@ -2598,7 +2743,7 @@ impl Db900App {
             cap,
             DEFAULT_LIMITS,
         )));
-        self.preview_workers = Arc::new(Mutex::new(ConcurrencyBudget::with_cap(cap)));
+        self.read_workers = Arc::new(Mutex::new(ConcurrencyBudget::with_cap(cap)));
     }
 
     pub(crate) fn active_test_operation(

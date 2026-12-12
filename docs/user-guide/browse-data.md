@@ -7,12 +7,12 @@ The browser is a bounded window into a database result, not a local copy of the 
 ## SQL tables and views
 
 - Expand a tree branch to load its columns. If that fails, the other branches stay available. Collapse and expand the branch to retry, or press Right Arrow on the failed branch.
-- **Refresh metadata** reloads the object list and collapses branches on success. A failed refresh keeps the previous tree available. After switching objects, an older reply cannot replace the new page.
+- **Refresh metadata** reloads the object list and collapses branches on success. A failed refresh keeps the previous tree available. You can switch objects during a column lookup. Once a page read starts, wait for it to finish or cancel it before opening another object. Then open the new object again.
 - **Open object** (`Enter`) or Data → **Browse** opens a Browse tab for the selected table or view. Selecting a name in the tree does not by itself load rows.
-- If a Query preview is also pending, keep Browse visible and press `Mod+.` to request cancellation of the page load. Cancelling during column lookup prevents the read from starting. A running page can finish before the request arrives. A late Cancel for that page cannot interrupt the next one. To retry, choose Data → **Refresh page** once the session is idle.
+- To stop a slow page, keep Browse visible and press `Mod+.`. During column lookup this prevents the read from starting. During a page read, **Browse cancellation requested.** appears in the status bar until the result arrives. If the read finishes first, the page still appears. A late Cancel cannot interrupt the next page. To retry, choose Data → **Refresh page** once the session is idle.
 - A page holds up to 100 rows or an estimated 512 KiB. Wide rows can fill a page sooner. **Next** continues after the last row shown. **Previous** returns to the preceding page. If a single row exceeds the page budget, use Query to select fewer columns.
-- Each successful page starts at the top left of the grid. When history is available, the app records its generated `SELECT` in [Activity](activity-history.md). No automatic `COUNT(*)` runs. The total is unknown.
-- Generated filters bind a scalar equality value and quote identifiers through the engine adapter. Sort direction is an enum (`asc` / `desc`), not free text.
+- Each successful page starts at the top left of the grid. When history is available, the app records its generated `SELECT` in [Activity](activity-history.md) unless you cleared Activity during the read. No automatic `COUNT(*)` runs. The total is unknown.
+- Filter and sort columns are limited to names of up to 256 UTF-8 bytes. Generated filters bind a scalar equality value and quote identifiers through the engine adapter. Sort direction is an enum (`asc` / `desc`), not free text.
 - For repeatable navigation, sort by a unique column and keep the data unchanged. Each page runs a new read. If the rows or their order change, offset paging can repeat or omit rows. Choose **Apply** to start again at page 1.
 - `NULL`, empty text, binary, truncated values, and timestamp types remain distinct.
 - The grid renders the visible rows and columns plus a small margin. In a short window, scroll down past the filter and pager to reach the grid.

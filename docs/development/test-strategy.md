@@ -38,7 +38,30 @@ Expect four PASS lines and a successful exit. A failure or timeout needs investi
 
 Run `cargo test --locked -p db900db-desktop --test app_concurrency` with the file-backed SQLite fixtures. The tests pause the next operation on the same connection and deliver a delayed Cancel for its predecessor. Check the returned page IDs, exact CSV bytes, existing destination and sibling files, inserted rows, Activity and supervisor outcomes. Repeat with the matching ID to establish that interruption still works. The suite also covers the save dialog, duplicate IDs, equal IDs on separate sessions and collisions with Query preview IDs.
 
-The Chromium workspace tests check the session and ID on each request, including retries and delayed errors. The native tests control delivery timing. Neither suite guarantees that a synchronous desktop handler will receive Cancel before it finishes.
+The native tests also cancel before dispatch and while a job is queued, fill the shared worker pool across sessions and check when a closed session releases its slot. In Chromium, delay the original reply after acknowledging Cancel. Check that the request remains visible in the status bar across tab changes. Deliver both a late success and an interruption in separate runs. A failed cancellation should allow another attempt.
+
+### Slow Browse and export in the desktop app
+
+Create a disposable SQLite file with this view before opening the file in the app.
+
+```sql
+CREATE VIEW slow_items AS
+WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000000)
+SELECT count(*) AS total FROM seq;
+```
+
+Open the view in Browse. During **Loading page…**, press `Mod+.` and check for the request in the status bar. Expect an interruption or the actual count if the page finished first. Run `SELECT 42` on the same connection.
+
+Repeat with a second object available. Try opening that object during the page read. The first page must retain its Cancel target. Open the second object again after the first stops. In a separate run, clear Activity while the slow page is running. Let the page finish. Its rows should appear without restoring the cleared entry. Refresh and check that the new entry appears.
+
+For the export, put the following SQL in the editor and choose **Export query SQL** with CSV selected.
+
+```sql
+WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1000000)
+SELECT i FROM seq;
+```
+
+Choose a disposable destination with known contents. After accepting the save dialog, press `Mod+.` while rows are streaming. On interruption, verify the previous bytes, sibling files and temporary file cleanup. On success, check all one million rows. Run `SELECT 43` in the same session. Repeat with larger limits if the work completed too soon. Measure the time to the visible request separately from the time to the final result.
 
 ## SQLite Query cancellation
 

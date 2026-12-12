@@ -54,8 +54,8 @@
   let sortSelect = $state<HTMLSelectElement | null>(null);
   let grid: ResultsGrid | null = $state(null);
   let generation = 0;
-  let requestId: number | null = null;
-  let cancelAttempt: symbol | null = null;
+  let requestId = $state<number | null>(null);
+  let cancelAttempt = $state<symbol | null>(null);
 
   let canLoadPage = $derived(availability("data.refresh_page", commandContext).enabled);
   let canLoadPrevious = $derived(availability("data.previous_page", commandContext).enabled);
@@ -67,6 +67,14 @@
 
   export function operationActive(): boolean {
     return loading;
+  }
+
+  export function pageRequestId(): number | null {
+    return requestId;
+  }
+
+  export function cancellationPending(): boolean {
+    return cancelAttempt !== null;
   }
 
   export async function cancel(): Promise<void> {
@@ -82,6 +90,8 @@
     }
     const target = requestId;
     const attempt = Symbol();
+    error = null;
+    // The acknowledgement alone cannot tell us whether the page finished.
     cancelAttempt = attempt;
     try {
       await cancelOperation(sid, { requestId: target });
@@ -89,7 +99,10 @@
       if (
         cancelAttempt === attempt && requestId === target && loading &&
         !sessionClosing && isCurrentSession(sid)
-      ) error = toMessage(e);
+      ) {
+        cancelAttempt = null;
+        error = toMessage(e);
+      }
     }
   }
 
@@ -128,6 +141,7 @@
       generation++;
       loading = false;
       requestId = null;
+      cancelAttempt = null;
     }
   });
 
@@ -159,6 +173,7 @@
       !sessionClosing &&
       isCurrentSession(sid);
     loading = true;
+    cancelAttempt = null;
     error = null;
     columnError = null;
     requestId = null;
@@ -182,6 +197,7 @@
           result.columns.some((column) => typeof column !== "string")) {
         throw new Error("Invalid Browse result.");
       }
+      error = null;
       resultColumns = result.columns;
       rows = result.rows;
       page = result.page;
@@ -199,6 +215,7 @@
     } finally {
       if (ownsReply()) {
         requestId = null;
+        cancelAttempt = null;
         loading = false;
       }
     }
