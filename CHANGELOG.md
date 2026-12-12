@@ -32,6 +32,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- Cancel can interrupt a slow SQLite Query while the first or a later batch is running. Rows already shown stay visible. A competing schema lookup or mode change may ask you to retry once the query stops.
+
 - SQLite discovery includes tables and views such as `sqliteSales` while keeping the reserved `sqlite_` prefix hidden.
 - Links in installed help can open sections on another bundled page.
 - Browse paging and Run now share availability rules across controls, menus, the palette and shortcuts. Filter focuses an enabled field.

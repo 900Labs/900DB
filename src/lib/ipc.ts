@@ -229,8 +229,13 @@ export async function openHelp(page?: string): Promise<void> {
 
 // Classify one statement without executing it or echoing SQL. The native
 // review ID binds a write confirmation to this session and exact statement.
-export async function reviewStatement(sessionId: string, sql: string): Promise<StatementReview> {
-  return invoke<StatementReview>("review_statement", { sessionId, sql });
+// The preview ID lets Cancel identify a read even before its first pull starts.
+export async function reviewStatement(
+  sessionId: string,
+  sql: string,
+  previewId: number,
+): Promise<StatementReview> {
+  return invoke<StatementReview>("review_statement", { sessionId, sql, previewId });
 }
 
 // Deliberately leave safe mode for this session (native authority: supervisor

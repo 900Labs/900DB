@@ -254,9 +254,11 @@ describe("Run is review-first (native classifier routes everything)", () => {
     await clickRun();
 
     expect(ipc.reviewStatement).toHaveBeenCalledTimes(1);
-    expect(ipc.reviewStatement).toHaveBeenCalledWith(RO_SESSION.session_id, sql);
+    const previewId = ipc.reviewStatement.mock.calls[0][2];
+    expect(Number.isSafeInteger(previewId)).toBe(true);
+    expect(ipc.reviewStatement).toHaveBeenCalledWith(RO_SESSION.session_id, sql, previewId);
     expect(ipc.startQuery).toHaveBeenCalledTimes(1);
-    expect(ipc.startQuery).toHaveBeenCalledWith(RO_SESSION.session_id, sql, expect.any(Number));
+    expect(ipc.startQuery).toHaveBeenCalledWith(RO_SESSION.session_id, sql, previewId);
     expect(ipc.nextBatch).not.toHaveBeenCalled();
     expect(ipc.executeQuery).not.toHaveBeenCalled();
     expect(

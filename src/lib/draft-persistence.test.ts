@@ -212,7 +212,7 @@ describe("draft restore on startup (CMD-010: visibly unexecuted)", () => {
 
     expect(root.textContent).toContain("Review unavailable");
     expect(root.textContent).not.toContain(RESTORED_NOTICE);
-    expect(ipc.reviewStatement).toHaveBeenCalledWith(RO_SESSION.session_id, RESTORED_SQL);
+    expect(ipc.reviewStatement).toHaveBeenCalledWith(RO_SESSION.session_id, RESTORED_SQL, expect.any(Number));
     expect(ipc.startQuery).not.toHaveBeenCalled();
     expect(ipc.listHistory).not.toHaveBeenCalled();
   });

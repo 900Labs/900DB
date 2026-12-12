@@ -400,7 +400,7 @@
     let startedRead = false;
     let receivedBatch = false;
     try {
-      const review = await reviewStatement(sid, text);
+      const review = await reviewStatement(sid, text, request.id);
       if (!current()) return;
       request.reviewing = false;
       if (review.class === "read_only") {

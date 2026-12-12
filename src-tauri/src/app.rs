@@ -70,7 +70,7 @@ use db900db_core::session::SessionMode;
 #[cfg(test)]
 use db900db_core::session::SessionState;
 use db900db_core::supervisor::Supervisor;
-use db900db_core::{Generation, OperationId, SessionId, SupervisorError};
+use db900db_core::{ConcurrencyBudget, Generation, OperationId, SessionId, SupervisorError};
 use db900db_export::{CsvEncoder, ExportError, NdjsonEncoder, RowEncoder, StreamingWriter};
 use db900db_meta::{store::DB_FILE_NAME, HistoryEntry, MetaError, MetaStore};
 use db900db_sqlite::browse::{
@@ -424,6 +424,18 @@ struct SessionEntry {
     state: Mutex<SessionActivity>,
 }
 
+/// Excludes preview admission while a synchronous schema or mode command can
+/// use SQLite. Holding this reservation never holds a mutex across the command.
+struct SynchronousConnectionAccess(Arc<SessionEntry>);
+
+impl Drop for SynchronousConnectionAccess {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.synchronous_connection_accesses -= 1;
+        }
+    }
+}
+
 impl SessionEntry {
     fn activity(&self) -> MutexGuard<'_, SessionActivity> {
         self.state.lock().expect("session state mutex poisoned")
@@ -436,6 +448,7 @@ struct SessionActivity {
     connection: Option<Arc<Mutex<SessionConnection>>>,
     interactive: Option<ActiveOperation>,
     metadata: Option<ActiveOperation>,
+    synchronous_connection_accesses: usize,
     /// Published and cleared while holding the SQLite connection lock.
     sqlite_owner: Option<(OperationId, SqliteInterruptHandle)>,
     mode_revision: u64,
@@ -476,7 +489,23 @@ struct PendingWriteReview {
 #[derive(Default)]
 struct PreviewState {
     generation: u64,
+    active: Option<OperationId>,
     pending: Option<ActiveRead>,
+    reviewed: Option<ReviewedPreview>,
+    /// The latest pending token retired by Cancel; bounded to one per session.
+    cancelled_token: Option<String>,
+}
+
+struct ReviewedPreview {
+    id: u64,
+    state: ReviewedPreviewState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewedPreviewState {
+    Ready,
+    Cancelled,
+    Retired,
 }
 
 impl PreviewState {
@@ -489,6 +518,29 @@ impl PreviewState {
     fn token(&self, session_id: &str) -> String {
         format!("{session_id}:{}", self.generation)
     }
+
+    fn check_reviewed_start(&self, preview_id: Option<u64>) -> Result<(), AppError> {
+        // Legacy callers may start a read directly. Once a session begins
+        // reviewing tagged runs, each tagged start must match its latest review.
+        let (Some(id), Some(review)) = (preview_id, self.reviewed.as_ref()) else {
+            return Ok(());
+        };
+        match (id == review.id, review.state) {
+            (true, ReviewedPreviewState::Ready) => Ok(()),
+            (true, ReviewedPreviewState::Cancelled) => Err(AppError::cancelled(
+                "operation cancelled before SQLite execution",
+            )),
+            _ => Err(AppError::new(
+                "query preview request is no longer current; run the query again".into(),
+            )),
+        }
+    }
+
+    fn matching_review(&mut self, preview_id: Option<u64>) -> Option<&mut ReviewedPreview> {
+        self.reviewed
+            .as_mut()
+            .filter(|review| Some(review.id) == preview_id)
+    }
 }
 
 struct ActiveRead {
@@ -498,6 +550,62 @@ struct ActiveRead {
     column_signature: Option<u64>,
     preview_id: Option<u64>,
     history_epoch: u64,
+}
+
+/// Holds one dispatch slot until its worker returns or the queued job drops.
+/// Closing a session can retire the supervisor operation before that happens.
+struct PreviewWorkerSlot(Arc<Mutex<ConcurrencyBudget>>);
+
+impl Drop for PreviewWorkerSlot {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .release();
+    }
+}
+
+pub(crate) struct PreparedPreview {
+    registration: PreviewRegistration,
+    session_id: String,
+    generation: u64,
+    read: ActiveRead,
+    _worker_slot: PreviewWorkerSlot,
+}
+
+struct PreviewRegistration {
+    entry: Arc<SessionEntry>,
+    operation: ActiveOperation,
+    supervisor: Arc<Mutex<Supervisor>>,
+}
+
+impl Drop for PreviewRegistration {
+    fn drop(&mut self) {
+        // Normal completion clears the lane. If the task is dropped or unwinds
+        // before settlement, only retire this exact operation.
+        let Ok(mut state) = self.entry.state.lock() else {
+            return;
+        };
+        let id = self.operation.operation;
+        if state
+            .interactive
+            .as_ref()
+            .is_some_and(|active| active.operation == id)
+        {
+            if let Ok(mut supervisor) = self.supervisor.lock() {
+                let _ = supervisor.invalidate(id);
+            }
+            state.interactive = None;
+            state.preview.active = None;
+            if state
+                .sqlite_owner
+                .as_ref()
+                .is_some_and(|(owner, _)| *owner == id)
+            {
+                state.sqlite_owner = None;
+            }
+        }
+    }
 }
 
 /// The 900DB application core.
@@ -515,7 +623,8 @@ struct ActiveRead {
 /// [`Db900App::new`] wires the native defaults and only the test-only
 /// [`Db900App::with_hooks`] replaces them.
 pub struct Db900App {
-    supervisor: Mutex<Supervisor>,
+    supervisor: Arc<Mutex<Supervisor>>,
+    preview_workers: Arc<Mutex<ConcurrencyBudget>>,
     sessions: Mutex<HashMap<String, Arc<SessionEntry>>>,
     /// Serializes opening SQLite files with the final export check and rename.
     /// Never held while acquiring a connection, session or supervisor lock.
@@ -690,7 +799,8 @@ impl Db900App {
         });
         let workspace = meta_dir.map(|dir| dir.join(DB_FILE_NAME));
         Db900App {
-            supervisor: Mutex::new(Supervisor::new()),
+            supervisor: Arc::new(Mutex::new(Supervisor::new())),
+            preview_workers: Arc::new(Mutex::new(ConcurrencyBudget::from_runtime())),
             sessions: Mutex::new(HashMap::new()),
             export_protection: Mutex::new(ExportProtection::new(workspace.as_deref())),
             next_review: AtomicU64::new(1),
@@ -761,6 +871,7 @@ impl Db900App {
                         connection: Some(Arc::new(Mutex::new(connection))),
                         interactive: None,
                         metadata: None,
+                        synchronous_connection_accesses: 0,
                         sqlite_owner: None,
                         mode_revision: 0,
                         preview: PreviewState::default(),
@@ -795,6 +906,30 @@ impl Db900App {
         let path = path.to_string_lossy();
         let session = self.connect_sqlite(path.as_ref())?;
         Ok(ConnectOutcome::Connected { session })
+    }
+
+    /// Apply to synchronous IPCs that can otherwise wait for a preview's SQLite
+    /// connection on the WebView dispatcher. Preview admission checks the same
+    /// state lock, so it cannot acquire the connection after this check.
+    pub(crate) fn with_synchronous_connection<T>(
+        &self,
+        session_id: &str,
+        run: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let entry = self.session_entry(session_id)?;
+        {
+            let mut state = entry.activity();
+            state.connection()?;
+            if state.preview.active.is_some() {
+                return Err(AppError::new(
+                    "A query preview is in progress. Cancel it or wait for it to finish, then try again."
+                        .into(),
+                ));
+            }
+            state.synchronous_connection_accesses += 1;
+        }
+        let _access = SynchronousConnectionAccess(entry);
+        run()
     }
 
     /// Enumerate the user-visible objects (tables/views) of a connected session.
@@ -937,26 +1072,19 @@ impl Db900App {
         Ok(result.into())
     }
 
-    /// Start a preview pull: first 100-row (or byte-capped) batch of `sql`.
-    /// Further rows come from [`Self::next_batch`]. Does not inject `LIMIT`.
-    pub fn start_query(&self, session_id: &str, sql: &str) -> Result<QueryResult, AppError> {
-        self.start_preview(session_id, sql, None)
-    }
-
-    /// The caller's per-session ID correlates Cancel with a running or pending
-    /// preview. Only the native single-use token can advance it.
-    pub fn start_preview(
+    /// Register the first pull before dispatching any blocking work.
+    pub(crate) fn prepare_start_preview(
         &self,
         session_id: &str,
-        sql: &str,
+        sql: String,
         preview_id: Option<u64>,
-    ) -> Result<QueryResult, AppError> {
+    ) -> Result<PreparedPreview, AppError> {
         if sql.len() > DEFAULT_LIMITS.cell_string_max {
             return Err(AppError::new(
                 "query refused: statement text exceeds the bounded-input ceiling".to_string(),
             ));
         }
-        let kind = classify_operation_kind(sql);
+        let kind = classify_operation_kind(&sql);
         if kind.requires_write() {
             return Err(AppError::new(
                 "query refused: only single read-only statements run on the query path; \
@@ -966,76 +1094,155 @@ impl Db900App {
         }
 
         let entry = self.session_entry(session_id)?;
-        let (operation, generation, history_epoch) = {
-            let mut state = entry.activity();
-            let operation = self.start_read_operation(&entry, &mut state, preview_id)?;
-            (
-                operation,
-                state.preview.reset(),
-                self.history_epoch.load(Ordering::Relaxed),
-            )
-        };
+        let mut state = entry.activity();
+        state.connection()?;
+        state.preview.check_reviewed_start(preview_id)?;
+        let (operation, worker_slot) = self.admit_preview(&entry, &mut state, preview_id)?;
+        if let Some(review) = state.preview.matching_review(preview_id) {
+            review.state = ReviewedPreviewState::Retired;
+        }
+        let generation = state.preview.reset();
         let read = ActiveRead {
-            sql: sql.to_string(),
+            sql,
             delivered: 0,
             bytes: 0,
             column_signature: None,
             preview_id,
-            history_epoch,
+            history_epoch: self.history_epoch.load(Ordering::Relaxed),
         };
-        self.pull_preview(&entry, operation, session_id, generation, read)
+        drop(state);
+        Ok(self.prepared_preview(entry, operation, session_id, generation, read, worker_slot))
     }
 
     /// Consume exactly the continuation issued for this session and batch.
     /// A delayed or duplicate request cannot advance a newer preview.
-    pub fn next_batch(&self, session_id: &str, token: &str) -> Result<QueryResult, AppError> {
+    pub(crate) fn prepare_next_batch(
+        &self,
+        session_id: &str,
+        token: &str,
+    ) -> Result<PreparedPreview, AppError> {
         let entry = self.session_entry(session_id)?;
-        let (operation, generation, read) = {
-            let mut state = entry.activity();
-            state.connection()?;
-            if state.preview.pending.is_none() {
-                return Err(AppError::new(
-                    "no remaining batch: start a query first".into(),
-                ));
+        let mut state = entry.activity();
+        state.connection()?;
+        if state.preview.cancelled_token.as_deref() == Some(token) {
+            return Err(AppError::cancelled("query preview cancelled"));
+        }
+        if state.preview.pending.is_none() {
+            return Err(AppError::new(
+                "no remaining batch: start a query first".into(),
+            ));
+        }
+        if token != state.preview.token(session_id) {
+            return Err(AppError::new(
+                "stale preview request: the query has changed".into(),
+            ));
+        }
+        let preview_id = state
+            .preview
+            .pending
+            .as_ref()
+            .and_then(|read| read.preview_id);
+        let admission = self.admit_preview(&entry, &mut state, preview_id);
+        let read = state
+            .preview
+            .pending
+            .take()
+            .expect("pending preview checked above");
+        let generation = state.preview.reset();
+        drop(state);
+        match admission {
+            Ok((operation, worker_slot)) => Ok(self.prepared_preview(
+                entry,
+                operation,
+                session_id,
+                generation,
+                read,
+                worker_slot,
+            )),
+            Err(error) => {
+                // A failed pull ends the renderer's Run. Retire this token
+                // with one terminal outcome even when SQLite was never started.
+                self.record_preview_history(&read, HISTORY_OUTCOME_FAILED);
+                Err(error)
             }
-            if token != state.preview.token(session_id) {
-                return Err(AppError::new(
-                    "stale preview request: the query has changed".into(),
-                ));
-            }
-            let preview_id = state
-                .preview
-                .pending
-                .as_ref()
-                .and_then(|read| read.preview_id);
-            let operation = self.start_read_operation(&entry, &mut state, preview_id)?;
-            let read = state
-                .preview
-                .pending
-                .take()
-                .expect("pending preview checked above");
-            (operation, state.preview.reset(), read)
-        };
-        self.pull_preview(&entry, operation, session_id, generation, read)
+        }
+    }
+
+    fn admit_preview(
+        &self,
+        entry: &SessionEntry,
+        state: &mut SessionActivity,
+        preview_id: Option<u64>,
+    ) -> Result<(ActiveOperation, PreviewWorkerSlot), AppError> {
+        if state.synchronous_connection_accesses != 0 {
+            return Err(AppError::new(
+                "A schema or session mode command is in progress. Wait for it to finish, then try again."
+                    .into(),
+            ));
+        }
+        let worker_slot = self.reserve_preview_worker()?;
+        let operation = self.start_read_operation(entry, state, preview_id)?;
+        state.preview.active = Some(operation.operation);
+        Ok((operation, worker_slot))
+    }
+
+    fn reserve_preview_worker(&self) -> Result<PreviewWorkerSlot, AppError> {
+        let mut budget = self
+            .preview_workers
+            .lock()
+            .expect("preview worker budget poisoned");
+        if !budget.try_acquire() {
+            return Err(AppError::new(
+                "operation refused: the preview worker limit is reached; wait for a running preview to finish".into(),
+            ));
+        }
+        Ok(PreviewWorkerSlot(Arc::clone(&self.preview_workers)))
+    }
+
+    fn prepared_preview(
+        &self,
+        entry: Arc<SessionEntry>,
+        operation: ActiveOperation,
+        session_id: &str,
+        generation: u64,
+        read: ActiveRead,
+        worker_slot: PreviewWorkerSlot,
+    ) -> PreparedPreview {
+        PreparedPreview {
+            registration: PreviewRegistration {
+                entry,
+                operation,
+                supervisor: Arc::clone(&self.supervisor),
+            },
+            session_id: session_id.to_owned(),
+            generation,
+            read,
+            _worker_slot: worker_slot,
+        }
     }
 
     /// Each pull re-executes the original SQL and skips delivered rows.
     /// SQLite runs without holding the session state lock.
-    fn pull_preview(
-        &self,
-        entry: &SessionEntry,
-        operation: ActiveOperation,
-        session_id: &str,
-        generation: u64,
-        mut read: ActiveRead,
-    ) -> Result<QueryResult, AppError> {
+    pub(crate) fn run_preview(&self, preview: PreparedPreview) -> Result<QueryResult, AppError> {
+        let PreparedPreview {
+            registration,
+            session_id,
+            generation,
+            mut read,
+            _worker_slot,
+        } = preview;
+        let PreviewRegistration {
+            entry, operation, ..
+        } = &registration;
         let mut limits = preview_pull_limits();
         let remaining_bytes = limits.preview_byte_cap - read.bytes;
         limits.batch_row_absolute = limits
             .batch_row_absolute
             .min(limits.preview_row_cap - read.delivered);
         limits.batch_byte_absolute = limits.batch_byte_absolute.min(remaining_bytes);
-        let batch = self.read_batch(entry, &operation, &read.sql, read.delivered as u64, &limits);
+        let batch = operation.check_cancellation().and_then(|()| {
+            self.read_batch(entry, operation, &read.sql, read.delivered as u64, &limits)
+        });
         let mut result = batch.and_then(|batch| {
             // Pulls can re-run against a changed schema. Match the Query
             // workspace's column check without retaining the column text.
@@ -1079,7 +1286,7 @@ impl Db900App {
             let history = match &mut result {
                 _ if state.preview.generation != generation => None,
                 Ok(result) if can_continue => {
-                    result.next_token = Some(state.preview.token(session_id));
+                    result.next_token = Some(state.preview.token(&session_id));
                     state.preview.pending = Some(read);
                     None
                 }
@@ -1087,7 +1294,7 @@ impl Db900App {
                 Err(error) if error.cancelled => Some((read, HISTORY_OUTCOME_CANCELLED)),
                 Err(_) => Some((read, HISTORY_OUTCOME_FAILED)),
             };
-            self.finish_registered(&mut state, &operation, &result);
+            self.finish_registered(&mut state, operation, &result);
             history
         };
         if let Some((read, outcome)) = history {
@@ -1220,10 +1427,19 @@ impl Db900App {
                 }
                 return Ok(());
             }
-            state
+            if let Some(review) = state.preview.matching_review(preview_id) {
+                if review.state == ReviewedPreviewState::Ready {
+                    review.state = ReviewedPreviewState::Cancelled;
+                }
+            }
+            let pending = state
                 .preview
                 .pending
-                .take_if(|read| read.preview_id == preview_id)
+                .take_if(|read| read.preview_id == preview_id);
+            if pending.is_some() {
+                state.preview.cancelled_token = Some(state.preview.token(session_id));
+            }
+            pending
         };
         // A session-only Cancel can arrive after a different operation ended.
         // Only a matching Query request confirms cancellation between pulls.
@@ -1472,6 +1688,9 @@ impl Db900App {
             _ => {}
         }
         *state.lane(active.lane) = None;
+        if state.preview.active == Some(operation) {
+            state.preview.active = None;
+        }
     }
 
     fn run_sqlite<T>(
@@ -1758,6 +1977,16 @@ impl Db900App {
         session_id: &str,
         sql: &str,
     ) -> Result<StatementReview, AppError> {
+        self.review_statement_with_preview(session_id, sql, None)
+    }
+
+    /// Record the tagged Run before its asynchronous start command can be polled.
+    pub(crate) fn review_statement_with_preview(
+        &self,
+        session_id: &str,
+        sql: &str,
+        preview_id: Option<u64>,
+    ) -> Result<StatementReview, AppError> {
         let entry = self.session_entry(session_id)?;
         // The statement text is untrusted input; bound the classifier's scan
         // with the same ceiling the adapter applies to mutations.
@@ -1781,6 +2010,27 @@ impl Db900App {
         {
             let mut state = entry.activity();
             state.connection()?;
+            if let Some(id) = preview_id {
+                if state
+                    .preview
+                    .reviewed
+                    .as_ref()
+                    .is_some_and(|review| id <= review.id)
+                {
+                    return Err(AppError::new(
+                        "query review request is no longer current; run the query again".into(),
+                    ));
+                }
+                let review_state = if c.class == StatementClass::ReadOnly && !c.multi_statement {
+                    ReviewedPreviewState::Ready
+                } else {
+                    ReviewedPreviewState::Retired
+                };
+                state.preview.reviewed = Some(ReviewedPreview {
+                    id,
+                    state: review_state,
+                });
+            }
             state.pending_write = pending;
         }
         Ok(StatementReview {
@@ -2145,8 +2395,32 @@ impl Db900App {
 #[cfg(test)]
 #[allow(dead_code)]
 impl Db900App {
+    /// Start a preview pull: first 100-row (or byte-capped) batch of `sql`.
+    pub fn start_query(&self, session_id: &str, sql: &str) -> Result<QueryResult, AppError> {
+        self.start_preview(session_id, sql, None)
+    }
+
+    pub fn start_preview(
+        &self,
+        session_id: &str,
+        sql: &str,
+        preview_id: Option<u64>,
+    ) -> Result<QueryResult, AppError> {
+        let preview = self.prepare_start_preview(session_id, sql.to_owned(), preview_id)?;
+        self.run_preview(preview)
+    }
+
+    pub fn next_batch(&self, session_id: &str, token: &str) -> Result<QueryResult, AppError> {
+        let preview = self.prepare_next_batch(session_id, token)?;
+        self.run_preview(preview)
+    }
+
     pub(crate) fn set_test_concurrency_cap(&mut self, cap: usize) {
-        self.supervisor = Mutex::new(Supervisor::with_cap_and_limits(cap, DEFAULT_LIMITS));
+        self.supervisor = Arc::new(Mutex::new(Supervisor::with_cap_and_limits(
+            cap,
+            DEFAULT_LIMITS,
+        )));
+        self.preview_workers = Arc::new(Mutex::new(ConcurrencyBudget::with_cap(cap)));
     }
 
     pub(crate) fn active_test_operation(

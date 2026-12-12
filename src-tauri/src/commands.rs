@@ -1,9 +1,8 @@
 //! Tauri 2 IPC command surface: thin `#[tauri::command]` wrappers over the
 //! testable [`crate::app::Db900App`] core.
 //!
-//! Each command is a synchronous, no-op-overhead delegation to the managed
-//! [`Db900App`] state. The command layer does NO business logic: it takes the
-//! renderer-supplied arguments, calls the corresponding app-core method, and
+//! Commands delegate to the managed [`Db900App`] state. The command layer
+//! takes renderer-supplied arguments, calls the corresponding app-core method, and
 //! maps [`AppError`] into a serializable `String` (Tauri requires command error
 //! types to implement `serde::Serialize`). All read-only enforcement, limit
 //! bounds, type fidelity, and redaction happen in the app core + adapter —
@@ -82,16 +81,16 @@
 //! never executes anything. When the store failed to open at startup, every
 //! command returns the distinct honest "local state unavailable" refusal.
 //!
-//! These handlers are synchronous. A WebView cancellation may reach
-//! [`cancel_operation`] only after the current batch finishes, even though
-//! the core can interrupt an active SQLite call from another thread.
+//! Query preview pulls are admitted by the native supervisor before SQLite
+//! work is dispatched. The WebView can deliver [`cancel_operation`] while a
+//! pull is queued or running. Other operation commands stay synchronous.
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::app::{
     AppError, BrowsePage, BrowsePageRequest, ConnectOutcome, Db900App, DiscoverResult,
-    ExportFormat, ExportOutcome, HistoryRecord, MutationOutcome, ObjectInfo, QueryResult,
-    SessionInfo, StatementReview,
+    ExportFormat, ExportOutcome, HistoryRecord, MutationOutcome, ObjectInfo, PreparedPreview,
+    QueryResult, SessionInfo, StatementReview,
 };
 
 /// Open a SQLite database read-only and register a session for it.
@@ -110,7 +109,8 @@ pub fn connect_sqlite(app: State<'_, Db900App>) -> Result<ConnectOutcome, String
 /// Delegates to [`Db900App::discover`]. Columns load via [`describe_object`].
 #[tauri::command]
 pub fn discover(app: State<'_, Db900App>, session_id: String) -> Result<DiscoverResult, String> {
-    app.discover(&session_id).map_err(app_error_to_string)
+    app.with_synchronous_connection(&session_id, || app.discover(&session_id))
+        .map_err(app_error_to_string)
 }
 
 /// Load columns for one object (lazy tree expand).
@@ -120,7 +120,7 @@ pub fn describe_object(
     session_id: String,
     name: String,
 ) -> Result<ObjectInfo, String> {
-    app.describe_object(&session_id, &name)
+    app.with_synchronous_connection(&session_id, || app.describe_object(&session_id, &name))
         .map_err(app_error_to_string)
 }
 
@@ -140,27 +140,42 @@ pub fn execute_query(
 
 /// Start a preview pull (first bounded batch). Further rows via [`next_batch`].
 #[tauri::command]
-pub fn start_query(
+pub async fn start_query(
+    handle: AppHandle,
     app: State<'_, Db900App>,
     session_id: String,
     sql: String,
     preview_id: Option<u64>,
 ) -> Result<QueryResult, String> {
-    match preview_id {
-        Some(id) => app.start_preview(&session_id, &sql, Some(id)),
-        None => app.start_query(&session_id, &sql),
-    }
-    .map_err(app_error_to_string)
+    let preview = app
+        .prepare_start_preview(&session_id, sql, preview_id)
+        .map_err(app_error_to_string)?;
+    run_preview_on_worker(handle, preview).await
 }
 
 /// Next preview batch for the single-use token returned by the prior batch.
 #[tauri::command]
-pub fn next_batch(
+pub async fn next_batch(
+    handle: AppHandle,
     app: State<'_, Db900App>,
     session_id: String,
     token: String,
 ) -> Result<QueryResult, String> {
-    app.next_batch(&session_id, &token)
+    let preview = app
+        .prepare_next_batch(&session_id, &token)
+        .map_err(app_error_to_string)?;
+    run_preview_on_worker(handle, preview).await
+}
+
+async fn run_preview_on_worker(
+    handle: AppHandle,
+    preview: PreparedPreview,
+) -> Result<QueryResult, String> {
+    use tauri::Manager;
+
+    tauri::async_runtime::spawn_blocking(move || handle.state::<Db900App>().run_preview(preview))
+        .await
+        .map_err(|_| "query preview worker stopped; run the query again".to_owned())?
         .map_err(app_error_to_string)
 }
 
@@ -429,9 +444,13 @@ pub fn review_statement(
     app: State<'_, Db900App>,
     session_id: String,
     sql: String,
+    preview_id: Option<u64>,
 ) -> Result<StatementReview, String> {
-    app.review_statement(&session_id, &sql)
-        .map_err(app_error_to_string)
+    match preview_id {
+        Some(id) => app.review_statement_with_preview(&session_id, &sql, Some(id)),
+        None => app.review_statement(&session_id, &sql),
+    }
+    .map_err(app_error_to_string)
 }
 
 /// Deliberately leave safe mode for a session (DEC-0003 elevation).
@@ -446,7 +465,7 @@ pub fn request_change_session(
     app: State<'_, Db900App>,
     session_id: String,
 ) -> Result<SessionInfo, String> {
-    app.request_change_session(&session_id)
+    app.with_synchronous_connection(&session_id, || app.request_change_session(&session_id))
         .map_err(app_error_to_string)
 }
 
@@ -459,7 +478,7 @@ pub fn leave_change_session(
     app: State<'_, Db900App>,
     session_id: String,
 ) -> Result<SessionInfo, String> {
-    app.leave_change_session(&session_id)
+    app.with_synchronous_connection(&session_id, || app.leave_change_session(&session_id))
         .map_err(app_error_to_string)
 }
 

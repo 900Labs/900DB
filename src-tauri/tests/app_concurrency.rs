@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -223,6 +224,137 @@ fn running_query_and_export_keep_cancel_ownership_across_metadata_and_mode_swaps
 
     assert!(!target.exists());
     assert!(std::fs::read_dir(output).unwrap().next().is_none());
+}
+
+#[test]
+fn synchronous_schema_and_mode_calls_refuse_queued_and_running_previews() {
+    let (_dir, path) = fixture();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let native_prompts = Arc::clone(&prompts);
+    let mut app = Db900App::with_hooks(
+        Arc::new(|_| None),
+        Arc::new(move |_| {
+            native_prompts.fetch_add(1, Ordering::Relaxed);
+            true
+        }),
+    );
+    app.set_test_concurrency_cap(2);
+    let session = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let other = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    install_sqlite_pause(&app, &session, 1000);
+
+    let assert_busy = || {
+        let calls = [
+            app.with_synchronous_connection(&session, || app.discover(&session))
+                .map(|_| ()),
+            app.with_synchronous_connection(&session, || app.describe_object(&session, "items"))
+                .map(|_| ()),
+            app.with_synchronous_connection(&session, || app.request_change_session(&session))
+                .map(|_| ()),
+            app.with_synchronous_connection(&session, || app.leave_change_session(&session))
+                .map(|_| ()),
+        ];
+        for result in calls {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("A query preview is in progress"));
+        }
+        assert_eq!(prompts.load(Ordering::Relaxed), 0);
+        assert!(app
+            .with_synchronous_connection(&other, || app.discover(&other))
+            .is_ok());
+    };
+
+    let preview = app
+        .prepare_start_preview(&session, LONG_QUERY.into(), None)
+        .unwrap();
+    assert_busy();
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| with_pause(pause, || app.run_preview(preview)));
+        entered
+            .recv_timeout(DEADLINE)
+            .expect("preview entered SQLite");
+        assert_busy();
+        app.cancel_operation(&session).unwrap();
+        release.send(()).unwrap();
+        let error = worker.join().unwrap().unwrap_err().to_string();
+        assert!(error.contains("[sqlite.interrupt]"), "{error}");
+    });
+
+    assert!(app
+        .with_synchronous_connection(&session, || app.describe_object(&session, "items"))
+        .is_ok());
+    let elevated = app
+        .with_synchronous_connection(&session, || app.request_change_session(&session))
+        .unwrap();
+    assert!(!elevated.read_only);
+    assert_eq!(prompts.load(Ordering::Relaxed), 1);
+    let demoted = app
+        .with_synchronous_connection(&session, || app.leave_change_session(&session))
+        .unwrap();
+    assert!(demoted.read_only);
+}
+
+#[test]
+fn synchronous_schema_reservation_ends_a_refused_continuation_once() {
+    let (dir, path) = fixture();
+    let app = Db900App::with_meta_dir(&dir.path().join("workspace"));
+    let session = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let sql = "SELECT id FROM items WHERE id <= 102 ORDER BY id";
+    let first = app.start_query(&session, sql).unwrap();
+    assert_eq!(first.rows.len(), 100);
+    let token = first.next_token.unwrap();
+    assert!(app.list_history(10).unwrap().is_empty());
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let schema = scope.spawn(|| {
+            with_pause(pause, || {
+                app.with_synchronous_connection(&session, || {
+                    pause_here();
+                    app.discover(&session)
+                })
+            })
+        });
+        entered
+            .recv_timeout(DEADLINE)
+            .expect("schema reserved the connection");
+        let error = app
+            .prepare_next_batch(&session, &token)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("A schema or session mode command is in progress"),
+            "{error}"
+        );
+        release.send(()).unwrap();
+        assert_eq!(schema.join().unwrap().unwrap().objects[0].name, "items");
+    });
+    let history = app.list_history(10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].sql, sql);
+    assert_eq!(history[0].outcome, "failed");
+    assert!(app.next_batch(&session, &token).is_err());
+    assert_eq!(app.list_history(10).unwrap().len(), 1);
+
+    let fresh = app.start_query(&session, sql).unwrap().next_token.unwrap();
+    assert_eq!(app.next_batch(&session, &fresh).unwrap().rows.len(), 2);
+    let history = app.list_history(10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].sql, sql);
+    assert_eq!(history[0].outcome, "succeeded");
+    assert_eq!(history[1].outcome, "failed");
 }
 
 #[test]

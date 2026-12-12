@@ -34,6 +34,32 @@ The test opens a temporary background panel and loads the built renderer into a 
 
 Expect four PASS lines and a successful exit. A failure or timeout needs investigation. At each scale the test leaves both grids at their last cell, switches tabs, checks the retained tab stop, and sends Ctrl+Home. It requires the first data cell in each grid to receive focus and be visible. Repeat the sequence with real keyboard input in the desktop app. This test does not exercise Tauri shortcuts, real keyboard input or screen-reader speech. Follow the [native accessibility checks](accessibility.md#native-workspace-checks) on each target.
 
+## SQLite Query cancellation
+
+In the desktop app, run this read on a disposable SQLite session. Increase the row count in the query if the result arrives too quickly to press **Cancel**.
+
+```sql
+WITH RECURSIVE seq(n) AS (
+  VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 3000000
+)
+SELECT sum(n) FROM seq;
+```
+
+Cancel before the first result arrives. Expect an interruption message, an empty grid and a single cancelled Activity entry if execution began. Run `SELECT 42` on the same connection and check the returned value.
+
+Repeat with the following statement. The first 100 rows fill a batch and the next row satisfies the lookahead. The second pull reaches the slow aggregate.
+
+```sql
+WITH RECURSIVE seq(n) AS (
+  VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 101
+), slow(i) AS (
+  VALUES(1) UNION ALL SELECT i + 1 FROM slow WHERE i < 3000000
+)
+SELECT n FROM seq UNION ALL SELECT sum(i) FROM slow;
+```
+
+Cancel while the second pull is running. The first 100 rows should stay visible. During a slow pull, try expanding a table or changing mode. A busy response should allow a retry once the query stops. Check Activity and run `SELECT 42` again. A successful entry means the query finished before cancellation took effect.
+
 ## Canonical workflow fixture
 
 For each supported engine/version, prove:

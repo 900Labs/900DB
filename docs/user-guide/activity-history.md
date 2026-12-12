@@ -8,7 +8,7 @@ Use `Page Down` and `Page Up` to scroll while the panel has focus. Press `Tab` t
 
 ## What is recorded
 
-Once a Query preview starts, Activity can save its exact SQL even if it fails or you cancel it. Avoid putting secrets in SQL. The entry appears when the preview finishes, fails or is cancelled. A preview that ends at a row or size limit can still succeed. If a later batch fails, Activity shows `failed` even if Query still displays rows from an earlier batch. Clearing the result or leaving the session can leave an unfinished preview without an entry.
+Cancelling before the first Query request is admitted adds no entry. Once a preview starts, Activity can save its exact SQL even if it fails or you cancel it. Avoid putting secrets in SQL. The entry appears when the preview finishes, fails or is cancelled. A preview that ends at a row or size limit can still succeed. If a later batch fails, Activity shows `failed` even if Query still displays rows from an earlier batch. Clearing the result or leaving the session can leave an unfinished preview without an entry.
 
 Each successful Browse page adds its generated `SELECT`, including pages loaded after filtering, sorting or refreshing. Reviewed writes that reach the SQLite adapter also share the same 100 entries, so paging through a large table can push older statements out of the list. Exports and schema lookups leave no entries.
 

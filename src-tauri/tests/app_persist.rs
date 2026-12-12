@@ -33,6 +33,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use db900db_connectors::DbValue;
+use db900db_core::OperationState;
 use rusqlite::{Connection, OpenFlags};
 
 #[allow(dead_code)]
@@ -245,16 +247,172 @@ fn history_uses_one_terminal_outcome_across_stale_tokens_and_cancel() {
 
     app.cancel_matching(&second, Some(11)).unwrap();
     app.cancel_matching(&second, Some(11)).unwrap();
-    assert!(app.next_batch(&second, &other).is_err());
+    for _ in 0..2 {
+        let error = app.next_batch(&second, &other).unwrap_err();
+        assert_eq!(error.to_string(), "query preview cancelled");
+    }
+    let unrelated = app.next_batch(&second, &current).unwrap_err();
+    assert_eq!(
+        unrelated.to_string(),
+        "no remaining batch: start a query first"
+    );
     let abandoned = app
         .start_preview(&second, PAGED_SQL, Some(12))
         .unwrap()
         .next_token
         .unwrap();
     app.cancel_matching(&second, Some(11)).unwrap();
+    let error = app.next_batch(&second, &other).unwrap_err();
+    assert_eq!(error.to_string(), "query preview cancelled");
     app.close_session(&second).unwrap();
     assert!(app.next_batch(&second, &abandoned).is_err());
     assert_preview_history(&app, &[(PAGED_SQL, "cancelled"), (PAGED_SQL, "succeeded")]);
+}
+
+#[test]
+fn tagged_review_can_be_cancelled_before_start_is_polled() {
+    let dir = TempDir::new("preview_admission_cancel");
+    let app = app_with_meta(dir.path());
+    let session = app.connect_sqlite(":memory:").unwrap().session_id;
+    let sql = "SELECT 12";
+    let review = app
+        .review_statement_with_preview(&session, sql, Some(1))
+        .unwrap();
+    assert_eq!(review.class, "read_only");
+
+    app.cancel_operation(&session).unwrap();
+    app.cancel_matching(&session, Some(2)).unwrap();
+    app.cancel_matching(&session, Some(1)).unwrap();
+    app.cancel_matching(&session, Some(1)).unwrap();
+
+    let error = app
+        .prepare_start_preview(&session, sql.into(), Some(1))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "operation cancelled before SQLite execution"
+    );
+    assert_eq!(app.supervisor_operation_state(&session), None);
+    assert_preview_history(&app, &[]);
+
+    // Replaying the same review cannot rearm the cancelled Run. A new review
+    // of identical SQL is independent of every Cancel sent for the old ID.
+    assert!(app
+        .review_statement_with_preview(&session, sql, Some(1))
+        .is_err());
+    app.review_statement_with_preview(&session, sql, Some(2))
+        .unwrap();
+    app.cancel_matching(&session, Some(1)).unwrap();
+    let result = app.start_preview(&session, sql, Some(2)).unwrap();
+    assert!(matches!(&result.rows[0][0], DbValue::Integer { digits, .. } if digits == "12"));
+    assert!(app.start_preview(&session, sql, Some(2)).is_err());
+    assert_preview_history(&app, &[(sql, "succeeded")]);
+}
+
+#[test]
+fn queued_first_and_later_pulls_cancel_before_sqlite_execution() {
+    let dir = TempDir::new("preview_queued_cancel");
+    let app = app_with_meta(dir.path());
+    let session = app.connect_sqlite(":memory:").unwrap().session_id;
+    let first_sql = "SELECT 42";
+    app.review_statement_with_preview(&session, first_sql, Some(3))
+        .unwrap();
+    let first = app
+        .prepare_start_preview(&session, first_sql.into(), Some(3))
+        .unwrap();
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Running)
+    );
+    app.cancel_matching(&session, Some(3)).unwrap();
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::CancelRequested)
+    );
+    let error = app.run_preview(first).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "operation cancelled before SQLite execution"
+    );
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Canceled)
+    );
+
+    app.review_statement_with_preview(&session, PAGED_SQL, Some(4))
+        .unwrap();
+    let token = app
+        .start_preview(&session, PAGED_SQL, Some(4))
+        .unwrap()
+        .next_token
+        .unwrap();
+    let next = app.prepare_next_batch(&session, &token).unwrap();
+    assert!(app.prepare_next_batch(&session, &token).is_err());
+    app.cancel_matching(&session, Some(3)).unwrap();
+    app.cancel_operation(&session).unwrap();
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Running)
+    );
+    app.cancel_matching(&session, Some(4)).unwrap();
+    let error = app.run_preview(next).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "operation cancelled before SQLite execution"
+    );
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Canceled)
+    );
+    assert_preview_history(&app, &[(PAGED_SQL, "cancelled"), (first_sql, "cancelled")]);
+
+    app.review_statement_with_preview(&session, "SELECT 6", Some(5))
+        .unwrap();
+    assert!(app.start_preview(&session, "SELECT 6", Some(5)).is_ok());
+}
+
+#[test]
+fn closing_or_dropping_a_queued_pull_releases_only_its_own_reservations() {
+    let dir = TempDir::new("preview_worker_bound");
+    let mut app = app_with_meta(dir.path());
+    app.set_test_concurrency_cap(1);
+    let closing = app.connect_sqlite(":memory:").unwrap().session_id;
+    let continuing = app.connect_sqlite(":memory:").unwrap().session_id;
+    let first = app.start_query(&continuing, PAGED_SQL).unwrap();
+    assert_eq!(first.rows.len(), 100);
+    let token = first.next_token.unwrap();
+    assert_preview_history(&app, &[]);
+
+    let held = app
+        .prepare_start_preview(&closing, "SELECT 7".into(), None)
+        .unwrap();
+    app.close_session(&closing).unwrap();
+    let busy = app.prepare_next_batch(&continuing, &token).err().unwrap();
+    assert!(busy.to_string().contains("preview worker limit"));
+    assert!(app.run_preview(held).is_err());
+    assert!(app.cancel_operation(&closing).is_err());
+    assert_preview_history(&app, &[(PAGED_SQL, "failed")]);
+    assert!(app.next_batch(&continuing, &token).is_err());
+    assert_preview_history(&app, &[(PAGED_SQL, "failed")]);
+
+    // A worker dropped before it runs retires its exact supervisor operation
+    // and releases the worker slot.
+    let dropped = app
+        .prepare_start_preview(&continuing, "SELECT 9".into(), None)
+        .unwrap();
+    drop(dropped);
+    assert_eq!(
+        app.supervisor_operation_state(&continuing),
+        Some(OperationState::Unknown)
+    );
+    let fresh = app
+        .start_query(&continuing, PAGED_SQL)
+        .unwrap()
+        .next_token
+        .unwrap();
+    assert_eq!(app.next_batch(&continuing, &fresh).unwrap().rows.len(), 2);
+    assert_preview_history(&app, &[(PAGED_SQL, "succeeded"), (PAGED_SQL, "failed")]);
 }
 
 #[test]
@@ -1203,7 +1361,7 @@ fn recovery_keeps_the_wal_only_draft_and_starts_a_clean_workspace() {
 
 #[test]
 fn metadata_during_confirmation_cannot_swallow_a_cancelled_write() {
-    use db900db_core::operation::{OperationLane, OperationState};
+    use db900db_core::operation::OperationLane;
     use std::sync::mpsc;
     use std::time::Duration;
 

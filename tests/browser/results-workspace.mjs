@@ -159,6 +159,40 @@ test("a terminal byte-limited reply keeps earlier rows and stops pulling", async
   assert.ok(await page.getByRole("button", { name: "Run", exact: true }).isEnabled());
 });
 
+test("a refused continuation keeps partial rows and waits for an explicit new Run", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    const history = [];
+    window.pulls = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "list_history") return [...history];
+      if (command === "next_batch") {
+        window.pulls.push(args.token);
+        if (window.starts === 1) {
+          history.push({ sql: "SELECT * FROM items", kind: "read", outcome: "failed", executed_at: 1 });
+          throw new Error("A schema or session mode command is in progress. Wait for it to finish, then try again.");
+        }
+      }
+      return base(command, args);
+    };
+  });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = page.getByRole("region", { name: "Activity" });
+  await activity.getByText("No activity yet.").waitFor();
+  const grid = await openGrid(page, "Query");
+  const alert = page.locator(".query-panel [role=alert]");
+  await alert.filter({ hasText: "try again" }).waitFor();
+  await activity.getByText("failed", { exact: true }).waitFor();
+  await settle(page);
+  assert.equal(await grid.getAttribute("aria-rowcount"), "101");
+  assert.deepEqual(await page.evaluate(() => [window.starts, ...window.pulls]), [1, "100"]);
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.locator('.query-panel [role=grid][aria-rowcount="241"]').waitFor();
+  assert.equal(await alert.count(), 0);
+  assert.deepEqual(await page.evaluate(() => [window.starts, ...window.pulls]), [2, "100", "100", "200"]);
+});
+
 test("clearing a visible preview discards an in-flight reply", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {
@@ -224,7 +258,10 @@ for (const prerequisite of ["review_statement", "describe_object"]) {
     await page.evaluate((prerequisite) => {
       const base = window.__TAURI_INTERNALS__.invoke;
       window.actions = [];
+      window.reviews = [];
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === "review_statement") window.reviews.push(args.previewId);
+        if (command === "start_query") window.startedId = args.previewId;
         if (command === prerequisite && !window.releasePrerequisite) {
           await new Promise((resolve) => { window.releasePrerequisite = resolve; });
         }
@@ -251,6 +288,11 @@ for (const prerequisite of ["review_statement", "describe_object"]) {
     else await page.getByRole("button", { name: "Apply", exact: true }).click();
     await page.getByRole("gridcell").first().waitFor();
     assert.deepEqual(await page.evaluate(() => window.actions), [query ? "start_query" : "browse_page"]);
+    if (query) {
+      const [old, retry, started] = await page.evaluate(() => [...window.reviews, window.startedId]);
+      assert.ok(Number.isSafeInteger(old) && Number.isSafeInteger(retry) && retry > old);
+      assert.equal(started, retry);
+    }
   });
 }
 
@@ -265,6 +307,7 @@ for (const timing of ["between pulls", "during a pull"]) {
       });
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
         if (command === "list_history") return [...history];
+        if (command === "review_statement") window.reviewPreviewId = args.previewId;
         if (command === "start_query") window.previewId = args.previewId;
         if (command === "next_batch") {
           await new Promise((resolve, reject) => {
@@ -290,7 +333,11 @@ for (const timing of ["between pulls", "during a pull"]) {
     await page.waitForFunction(() => typeof window.rejectPull === "function");
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.waitForFunction(() => typeof window.finishCancel === "function");
-    assert.ok(await page.evaluate(() => Number.isSafeInteger(window.previewId) && window.cancelId === window.previewId));
+    assert.ok(await page.evaluate(() =>
+      Number.isSafeInteger(window.previewId) &&
+      window.reviewPreviewId === window.previewId &&
+      window.cancelId === window.previewId
+    ));
     await (await menu(page, "Query")).getByRole("menuitem", { name: /^Clear result/ }).press("Enter");
     await grid.waitFor({ state: "hidden" });
     await page.evaluate(() => window.finishCancel());
