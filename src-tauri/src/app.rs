@@ -70,19 +70,42 @@ use db900db_core::session::SessionMode;
 use db900db_core::session::SessionState;
 use db900db_core::supervisor::Supervisor;
 use db900db_core::{Generation, OperationId, SessionId, SupervisorError};
-use db900db_export::{CsvEncoder, NdjsonEncoder, RowEncoder, StreamingWriter};
-use db900db_meta::{HistoryEntry, MetaError, MetaStore};
-use db900db_sqlite::browse::{compile_browse, BrowseSpec, SortDirection, BROWSE_PAGE_SIZE};
+use db900db_export::{CsvEncoder, ExportError, NdjsonEncoder, RowEncoder, StreamingWriter};
+use db900db_meta::{store::DB_FILE_NAME, HistoryEntry, MetaError, MetaStore};
+use db900db_sqlite::browse::{
+    compile_browse, BrowseOffsets, BrowseSpec, SortDirection, BROWSE_PAGE_SIZE,
+};
 use db900db_sqlite::classify::{classify, StatementClass};
 use db900db_sqlite::value::value_ref_to_dbvalue;
 use db900db_sqlite::SqliteAdapter;
 use db900db_sqlite::SqliteInterruptHandle;
 use db900db_sqlite::SqliteProfile;
 
+#[path = "app/export_target.rs"]
+mod export_target;
+use export_target::{ExportProtection, SqliteFileFamily};
+
 /// The concrete read-only connection type, consumed from the adapter's
 /// associated type (so the desktop shell does not name `rusqlite` directly —
 /// `rusqlite` enters the runtime graph only transitively via the adapter).
 type DbConnection = <SqliteAdapter as EngineAdapter>::Connection;
+
+/// Keep the registered file family alive until after SQLite closes. Closing
+/// a session can detach its connection while a worker still holds a reference.
+struct SessionConnection {
+    sqlite: DbConnection,
+    _export_protection: Option<Arc<SqliteFileFamily>>,
+}
+
+impl SessionConnection {
+    fn new(sqlite: DbConnection, path: &str, protection: &mut ExportProtection) -> Self {
+        let files = protection.register(path, sqlite.path());
+        Self {
+            sqlite,
+            _export_protection: files,
+        }
+    }
+}
 
 /// A bounded, actionable application error. Messages are descriptive and
 /// redaction-safe: a [`ContractError`] is converted via its already-redacted
@@ -164,7 +187,7 @@ pub struct BrowsePageRequest {
     pub page: u64,
 }
 
-/// One 100-row browse page. Offset paging is labeled `unstable`; the total
+/// One browse page of up to 100 rows. Offset paging is labeled `unstable`; the total
 /// is never computed.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct BrowsePage {
@@ -408,7 +431,7 @@ impl SessionEntry {
 struct SessionActivity {
     /// Close takes the connection out of the session. A worker that already
     /// holds a reference must recheck this slot before using SQLite.
-    connection: Option<Arc<Mutex<DbConnection>>>,
+    connection: Option<Arc<Mutex<SessionConnection>>>,
     interactive: Option<ActiveOperation>,
     metadata: Option<ActiveOperation>,
     /// Published and cleared while holding the SQLite connection lock.
@@ -417,6 +440,7 @@ struct SessionActivity {
     /// Pull-protocol cursor for `start_query` / `next_batch`. Owned natively
     /// (sql + skip counts); rusqlite rows are never held across IPC.
     preview: PreviewState,
+    browse_offsets: BrowseOffsets,
     /// One bounded statement per session, replaced by the next review.
     pending_write: Option<PendingWriteReview>,
     /// The most recently started operation id (test observation of supervisor
@@ -426,7 +450,7 @@ struct SessionActivity {
 }
 
 impl SessionActivity {
-    fn connection(&self) -> Result<&Arc<Mutex<DbConnection>>, AppError> {
+    fn connection(&self) -> Result<&Arc<Mutex<SessionConnection>>, AppError> {
         self.connection
             .as_ref()
             .ok_or_else(|| AppError::new("unknown session".into()))
@@ -488,6 +512,9 @@ struct ActiveRead {
 pub struct Db900App {
     supervisor: Mutex<Supervisor>,
     sessions: Mutex<HashMap<String, Arc<SessionEntry>>>,
+    /// Serializes opening SQLite files with the final export check and rename.
+    /// Never held while acquiring a connection, session or supervisor lock.
+    export_protection: Mutex<ExportProtection>,
     next_review: AtomicU64,
     save_dialog: SaveDialogHook,
     confirm: ConfirmHook,
@@ -596,18 +623,11 @@ impl Db900App {
     /// stderr). `dir` is native-only state (e.g. `app_data_dir`) and never
     /// crosses IPC.
     pub fn with_meta_dir(dir: &Path) -> Self {
-        let meta = match MetaStore::open(dir) {
-            Ok(outcome) => Some(outcome.store),
-            Err(e) => {
-                eprintln!("900DB: local metadata store unavailable: {e}");
-                None
-            }
-        };
         Self::with_parts(
             native_save_dialog(),
             native_confirm(),
             native_open_dialog(),
-            meta,
+            Some(dir),
         )
     }
 
@@ -624,14 +644,7 @@ impl Db900App {
         confirm: ConfirmHook,
         dir: &Path,
     ) -> Self {
-        let meta = match MetaStore::open(dir) {
-            Ok(outcome) => Some(outcome.store),
-            Err(e) => {
-                eprintln!("900DB: local metadata store unavailable: {e}");
-                None
-            }
-        };
-        Self::with_parts(save_dialog, confirm, native_open_dialog(), meta)
+        Self::with_parts(save_dialog, confirm, native_open_dialog(), Some(dir))
     }
 
     /// Test-only constructor with deterministic hooks (SPRINT-024 H2/H4).
@@ -658,11 +671,20 @@ impl Db900App {
         save_dialog: SaveDialogHook,
         confirm: ConfirmHook,
         open_dialog: OpenDialogHook,
-        meta: Option<MetaStore>,
+        meta_dir: Option<&Path>,
     ) -> Self {
+        let meta = meta_dir.and_then(|dir| match MetaStore::open(dir) {
+            Ok(outcome) => Some(outcome.store),
+            Err(e) => {
+                eprintln!("900DB: local metadata store unavailable: {e}");
+                None
+            }
+        });
+        let workspace = meta_dir.map(|dir| dir.join(DB_FILE_NAME));
         Db900App {
             supervisor: Mutex::new(Supervisor::new()),
             sessions: Mutex::new(HashMap::new()),
+            export_protection: Mutex::new(ExportProtection::new(workspace.as_deref())),
             next_review: AtomicU64::new(1),
             save_dialog,
             confirm,
@@ -693,10 +715,15 @@ impl Db900App {
         // (2) Open read-only via the REAL adapter. The adapter also rejects a
         // `?` in non-`:memory:` paths, so this is redundant-but-safe.
         let profile = SqliteProfile::new(path);
-        let connection = SqliteAdapter::open(&profile)?;
+        let connection = {
+            let mut protection = self.lock_export_protection();
+            let sqlite = SqliteAdapter::open(&profile)?;
+            SessionConnection::new(sqlite, path, &mut protection)
+        };
         // SQLite defers its first database read. Refuse an unreadable file
         // before the renderer retires the working session it would replace.
         connection
+            .sqlite
             .query_row("PRAGMA main.schema_version", [], |row| row.get::<_, i64>(0))
             .map_err(|err| sqlite_error("open", db900db_sqlite::error::normalize(err)))?;
 
@@ -728,6 +755,7 @@ impl Db900App {
                         sqlite_owner: None,
                         mode_revision: 0,
                         preview: PreviewState::default(),
+                        browse_offsets: BrowseOffsets::default(),
                         pending_write: None,
                         #[cfg(test)]
                         last_op: None,
@@ -1003,7 +1031,7 @@ impl Db900App {
         Ok(result)
     }
 
-    /// One generated 100-row browse page. Identifiers are adapter-quoted;
+    /// One generated browse page of up to 100 rows. Identifiers are adapter-quoted;
     /// filter values are bound. Offset paging is labeled unstable. Never
     /// runs `COUNT(*)`.
     pub fn browse_page(
@@ -1062,16 +1090,14 @@ impl Db900App {
                 let mut limits = preview_pull_limits();
                 limits.batch_row_absolute = compiled.page_size;
                 limits.batch_row_target = compiled.page_size;
-                let request = ExecuteRequest {
-                    sql: compiled.sql.clone(),
-                    params: compiled.params.clone(),
-                    skip: compiled.skip,
-                };
                 active.check_cancellation()?;
-                let batch = SqliteAdapter::execute_cancellable(conn, &request, &limits, || {
-                    active.is_cancelled()
-                })
-                .map_err(|e| sqlite_error("browse", e))?;
+                // The connection serializes reads. Release the session lock
+                // while stepping so cancellation and close remain available.
+                let mut offsets = std::mem::take(&mut entry.activity().browse_offsets);
+                let batch = offsets
+                    .read(conn, &compiled, &limits, || active.is_cancelled())
+                    .map_err(|e| sqlite_error("browse", e))?;
+                entry.activity().browse_offsets = offsets;
                 Ok((
                     BrowsePage {
                         object_name: name.clone(),
@@ -1168,16 +1194,21 @@ impl Db900App {
             &entry,
             OperationLane::Interactive,
             OperationKind::Read,
-            |conn, active| match format {
-                ExportFormat::Csv => {
-                    let writer = StreamingWriter::open(&target, CsvEncoder::new())
-                        .map_err(export_io_error)?;
-                    self.run_export(conn, sql, writer, &active.cancel)
-                }
-                ExportFormat::Ndjson => {
-                    let writer =
-                        StreamingWriter::open(&target, NdjsonEncoder).map_err(export_io_error)?;
-                    self.run_export(conn, sql, writer, &active.cancel)
+            |conn, active| {
+                self.lock_export_protection()
+                    .check(&target)
+                    .map_err(|error| export_error("open", error))?;
+                match format {
+                    ExportFormat::Csv => {
+                        let writer = StreamingWriter::open(&target, CsvEncoder::new())
+                            .map_err(|error| export_error("open", error))?;
+                        self.run_export(conn, sql, writer, &active.cancel)
+                    }
+                    ExportFormat::Ndjson => {
+                        let writer = StreamingWriter::open(&target, NdjsonEncoder)
+                            .map_err(|error| export_error("open", error))?;
+                        self.run_export(conn, sql, writer, &active.cancel)
+                    }
                 }
             },
         );
@@ -1349,7 +1380,8 @@ impl Db900App {
         run: impl FnOnce(&mut DbConnection) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
         let connection = Arc::clone(entry.activity().connection()?);
-        let mut conn = connection.lock().expect("connection mutex poisoned");
+        let mut connection = connection.lock().expect("connection mutex poisoned");
+        let conn = &mut connection.sqlite;
         {
             let mut state = entry.activity();
             state.connection()?;
@@ -1364,10 +1396,10 @@ impl Db900App {
                     ));
                 }
             }
-            let interrupt = SqliteAdapter::interrupt_handle(&conn)?;
+            let interrupt = SqliteAdapter::interrupt_handle(conn)?;
             state.sqlite_owner = Some((active.operation, interrupt));
         }
-        let result = active.check_cancellation().and_then(|()| run(&mut conn));
+        let result = active.check_cancellation().and_then(|()| run(conn));
         // Clear ownership before releasing SQLite so an interrupt picked for
         // this operation cannot reach the next native caller.
         entry.activity().sqlite_owner = None;
@@ -1468,18 +1500,13 @@ impl Db900App {
 
         // A cancellation can arrive after the final row, including during
         // flush or sync. Only a confirmed cancellation is reported as such.
-        let result = match writer.finalize_with_cancel(cancel) {
-            Ok(r) => r,
-            Err(db900db_export::ExportError::Cancelled) => {
-                return Err(AppError::cancelled("export cancelled"));
-            }
-            Err(e) => {
-                return Err(AppError::new(format!(
-                    "export finalize failed [{}]",
-                    e.label()
-                )));
-            }
-        };
+        let result = writer
+            .finalize_checked(cancel, |target| {
+                let protection = self.lock_export_protection();
+                protection.check(target)?;
+                Ok(protection)
+            })
+            .map_err(|error| export_error("finalize", error))?;
         Ok(ExportSummary {
             rows_written: result.rows_written,
             bytes_written: result.bytes_written,
@@ -1489,6 +1516,12 @@ impl Db900App {
             },
             truncated: result.truncated,
         })
+    }
+
+    fn lock_export_protection(&self) -> MutexGuard<'_, ExportProtection> {
+        self.export_protection
+            .lock()
+            .expect("export protection mutex poisoned")
     }
 
     /// Look up a session's [`Arc<SessionEntry>`] under the short-lived
@@ -1580,6 +1613,7 @@ impl Db900App {
         // serialize with SQLite execution and one another. Close stays able
         // to detach a session while an open is in progress.
         let profile = SqliteProfile::new(entry.path.clone());
+        let mut protection = self.lock_export_protection();
         let replacement = match mode {
             SessionMode::ReadOnly => SqliteAdapter::open(&profile).map_err(|err| {
                 AppError::new(format!(
@@ -1598,6 +1632,8 @@ impl Db900App {
                 })?
             }
         };
+        let replacement = SessionConnection::new(replacement, &entry.path, &mut protection);
+        drop(protection);
         let previous = {
             let mut state = entry.activity();
             state.connection()?;
@@ -1607,6 +1643,7 @@ impl Db900App {
                 SessionMode::WriteEnabled => supervisor.enable_write(entry.session)?,
             }
             state.mode_revision += 1;
+            state.browse_offsets = BrowseOffsets::default();
             std::mem::replace(&mut *conn, replacement)
         };
         drop(previous);
@@ -1804,6 +1841,9 @@ impl Db900App {
                 ));
             }
             let outcome = self.run_sqlite(&entry, active, |conn| {
+                // A write can change row sizes and ordering, even on a
+                // statement failure that leaves earlier changes in place.
+                entry.activity().browse_offsets = BrowseOffsets::default();
                 // Only an attempt that reached SQLite belongs in history.
                 Ok(SqliteAdapter::execute_mutation_cancellable(
                     conn,
@@ -2017,7 +2057,7 @@ impl Db900App {
             .unwrap()
             .session_mode(entry.session)
             .unwrap();
-        inspect(&mut conn, mode)
+        inspect(&mut conn.sqlite, mode)
     }
 }
 
@@ -2065,8 +2105,16 @@ fn sqlite_error(op: &'static str, err: ContractError) -> AppError {
     }
 }
 
-fn export_io_error(err: db900db_export::ExportError) -> AppError {
-    AppError::new(format!("export open failed [{}]", err.label()))
+fn export_error(stage: &str, error: ExportError) -> AppError {
+    match error {
+        ExportError::Cancelled => AppError::cancelled("export cancelled"),
+        ExportError::ProtectedDestination => AppError::new(format!(
+            "Choose a different export destination. The selected path is protected because it \
+             belongs to an open SQLite database or the local workspace. [{}]",
+            error.label()
+        )),
+        _ => AppError::new(format!("export {stage} failed [{}]", error.label())),
+    }
 }
 
 /// Reject renderer-or-dialog paths that are SQLite URIs or network shares.

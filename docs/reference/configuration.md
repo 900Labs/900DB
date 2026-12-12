@@ -25,7 +25,7 @@ The project will not accept arbitrary driver paths, dynamic native libraries, sh
 
 ## Proposed resource defaults
 
-- 100-row browse page.
+- Browse pages of up to 100 rows or an estimated 512 KiB.
 - Query previews stop at 1,000 rows or an estimated 8 MiB.
 - Bounded two-batch IPC channel; individual batch no more than 100–200 rows and a defined byte ceiling.
 - Global operation concurrency no greater than the lesser of four and the logical CPU count.

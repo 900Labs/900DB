@@ -47,6 +47,10 @@ serde = { version = "1", features = ["derive"] }
 # License: "MIT OR Apache-2.0".
 rfd = "0.17"
 
+# Compare protected SQLite files and destination aliases on Windows.
+[target.'cfg(not(unix))'.dependencies]
+same-file = "1"
+
 # Dev-only (M0-06 boundary proof). None of these enter the shipped binary:
 # `[dev-dependencies]` apply only to tests/benches/examples, never to the
 # `[[bin]]` target, so the runtime boundary still carries only `tauri` +

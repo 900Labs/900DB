@@ -20,6 +20,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Security
 
+- CSV and NDJSON exports refuse destinations used by open SQLite databases, the local workspace database and their journal, WAL and shared-memory files.
+
 - Updated the JavaScript build, lint and test dependencies and their lockfile.
 - CSV export now catches formula-like text after line feeds, vertical tabs, form feeds and mixed Unicode whitespace or byte order marks. It preserves the original whitespace and leaves negative numbers unchanged.
 - CSV and NDJSON exports now create a separate temporary file for each operation. Existing `.part` files stay untouched. The writer syncs completed data and checks cancellation before replacing the selected destination.
@@ -29,6 +31,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - Updated the desktop build to `serde_json` 1.0.157, `url` 2.5.9 and `cookie` 0.18.3. The JSON update includes a [nesting limit fix](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) for the parser used by the desktop command interface.
 
 ### Changed
+
+- SQLite Browse now continues from the last row shown when wide rows fill a page before 100 rows. A row too large to fit triggers an error with guidance to select fewer columns.
 
 - Ctrl+Home now reaches the first data cell in Query and Browse on macOS after switching tabs with a scrolled result.
 - Keyboard focus recovers after opening or disconnecting a database. The Query tab reports completed reads and export outcomes to assistive technology.
@@ -57,7 +61,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - Selecting a navigator object prefills a quoted `SELECT` only when the editor is empty or still holds the previous auto-prefill, so a restored draft is not overwritten or persisted over.
 - File → Export and Database → Disconnect run the same actions as the existing export and close-session commands. The advertised Open / Run / Cancel / Export accelerators are bound.
 - Object discovery is names-only and supervised on the metadata lane. Columns load when a navigator branch is expanded (`describe_object`). Supervisor errors use a redacted Display, not a Debug dump. Offline help no longer emits Edit-on-GitHub links.
-- A dedicated Browse tab loads 100-row pages with adapter-quoted identifiers, bound equality filters, enum sort, and explicitly unstable offset paging. Open object / Data → Browse opens that tab instead of only prefilling SQL.
+- A dedicated Browse tab loads pages of up to 100 rows with adapter-quoted identifiers, bound equality filters, enum sort, and explicitly unstable offset paging. Open object / Data → Browse opens that tab instead of only prefilling SQL.
 - The query editor pulls preview rows in 100-row windows up to 1,000 rows or an estimated 8 MiB and does not inject `LIMIT` into user SQL.
 - The results grid is virtualized so the live DOM stays within the 3,000-node budget.
 - Local query drafts restore on startup and never auto-run. Activity lists the last 100 executed statements. Settings shows the live history count, the 100-entry cap, Clear all activity…, a local-storage sentence, and the draft-restore sentence.

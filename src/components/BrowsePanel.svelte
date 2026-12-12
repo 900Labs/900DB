@@ -206,7 +206,7 @@
     {#if !totalKnown}
       Total is unknown — browse never counts the table.
     {/if}
-    Page size is 100 rows.
+    A page holds up to 100 rows. Wide rows can fill a page sooner.
   </p>
 
   <div class="toolbar">

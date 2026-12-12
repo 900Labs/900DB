@@ -759,6 +759,7 @@ dependencies = [
  "db900db-sqlite",
  "rfd",
  "rusqlite",
+ "same-file",
  "serde",
  "serde_json",
  "tauri",

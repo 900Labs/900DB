@@ -7,9 +7,9 @@
 ## What works today
 
 - Open a SQLite file using the native file picker (`Mod+O`). Each session starts read-only.
-- Inspect tables, views, and columns. Browse 100 rows at a time with an equality filter and column sorting.
+- Inspect tables, views, and columns. Browse up to 100 rows at a time with an equality filter and column sorting.
 - Run one SQL statement at a time (`Mod+Enter`). Read previews stop at 1,000 rows or an estimated 8 MiB and can be cancelled. Writes require explicit session elevation, statement review, and native confirmation.
-- Copy or inspect result values. **Export query SQL** (`Mod+Shift+E`) reruns the current read-only SQL in the Query editor and streams CSV or NDJSON to a file chosen in the native save dialog.
+- Copy or inspect result values. **Export query SQL** (`Mod+Shift+E`) reruns the current read-only SQL in the Query editor and streams CSV or NDJSON to a file chosen in the native save dialog. Choose a new filename to avoid replacing an existing file.
 - Restore local query drafts without running them and review recent activity. Open the command palette with `Mod+K`, cycle regions with `F6`, or press `F1` for offline help after building it with `make help-embed`.
 
 The [capability matrix](docs/reference/capability-matrix.md) records development-build behavior and planned capabilities. The [roadmap](ROADMAP.md) covers future work, including PostgreSQL, MySQL, and MongoDB.

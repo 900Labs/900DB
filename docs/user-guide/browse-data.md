@@ -1,6 +1,6 @@
 # Browse data and documents
 
-> **Pre-release.** Development builds for SQLite open a dedicated Browse tab (100-row pages, bound equality filter, column sort). Offset paging is labeled unstable. Keyset paging is not in this build.
+> **Pre-release.** Development builds for SQLite open a dedicated Browse tab (up to 100 rows per page, bound equality filter, column sort). Offset paging is labeled unstable. Keyset paging is not in this build.
 
 The browser is a bounded window into a database result, not a local copy of the whole table or collection.
 
@@ -9,9 +9,10 @@ The browser is a bounded window into a database result, not a local copy of the 
 - Expand a tree branch to load its columns. If that fails, the other branches stay available. Collapse and expand the branch to retry, or press Right Arrow on the failed branch.
 - **Refresh metadata** reloads the object list and collapses branches on success. A failed refresh keeps the previous tree available. After switching objects, an older reply cannot replace the new page.
 - **Open object** (`Enter`) or Data → **Browse** opens a Browse tab for the selected table or view. Selecting a name in the tree does not by itself load rows.
-- A page holds up to 100 rows. Each successful page starts at the top left of the grid and adds the generated `SELECT` to [Activity](activity-history.md). No automatic `COUNT(*)` runs. The total is unknown.
+- A page holds up to 100 rows or an estimated 512 KiB. Wide rows can fill a page sooner. **Next** continues after the last row shown. **Previous** returns to the preceding page. If a single row exceeds the page budget, use Query to select fewer columns.
+- Each successful page starts at the top left of the grid and adds the generated `SELECT` to [Activity](activity-history.md). No automatic `COUNT(*)` runs. The total is unknown.
 - Generated filters bind a scalar equality value and quote identifiers through the engine adapter. Sort direction is an enum (`asc` / `desc`), not free text.
-- Offset paging is labeled unstable: row order may change between pages. Keyset pagination is used only with a deterministic usable key and is not implemented here.
+- For repeatable navigation, sort by a unique column and keep the data unchanged. Each page runs a new read. If the rows or their order change, offset paging can repeat or omit rows. Choose **Apply** to start again at page 1.
 - `NULL`, empty text, binary, truncated values, and timestamp types remain distinct.
 - The grid renders the visible rows and columns plus a small margin. In a short window, scroll down past the filter and pager to reach the grid.
 - A long cell preview shows the first 160 Unicode code points followed by an ellipsis (…). Hover keeps the row height fixed. Use **Inspect value** or a copy command to access the underlying value.

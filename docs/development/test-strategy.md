@@ -48,9 +48,13 @@ For each supported engine/version, prove:
 8. Export 1,000,000 records with bounded memory and correct cancel/partial-file behavior.
 9. Reconnect/restart without replay.
 
+### Local Browse checks
+
+Run `cargo test --locked -p db900db-desktop --test app_browse` for real SQLite paging. The wide-row fixture checks all 105 sorted IDs forward and backward, changes filters and sort direction, switches views and exercises a row larger than the page budget. Run `cargo test --locked -p db900db-sqlite --lib browse::tests` for eviction and offset reconstruction. The [100,000-row benchmark](performance-budget.md) checks every row on the ordinary path.
+
 ### Local export checks
 
-Run `cargo test --locked -p db900db-export` for the streaming writer and `cargo test --locked -p db900db-desktop --test app_export --test app_concurrency` for the native SQLite path. The desktop tests use a save-dialog hook and real files in isolated directories. They verify output bytes, row counts, cancellation state, session reuse and every directory entry after an interrupted export. Run separate checks on each supported filesystem and on a volume with constrained space.
+Run `cargo test --locked -p db900db-export` for the streaming writer and `cargo test --locked -p db900db-desktop --test app_export --test app_concurrency` for the native SQLite path. The desktop tests use a save-dialog hook and real files in isolated directories. They verify output bytes, row counts, cancellation state, session reuse and every directory entry after an interrupted export. Check protected destinations in both formats, including another session, workspace storage and companion files. Repeat with a database opened during the export. Verify that a refusal leaves the protected files intact and that normal destinations still work. Run separate checks on each supported filesystem and on a volume with constrained space.
 
 The CSV tests compare the exact bytes from the default encoder and the raw encoder with the same input. A native SQLite export checks embedded newlines, quotes, commas, mixed whitespace and byte order marks, plus negative numbers beside text that looks numeric. The test checks the reported row and byte counts against a single logical record. The NDJSON test compares the decoded values with the original query results.
 

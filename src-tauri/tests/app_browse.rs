@@ -72,6 +72,129 @@ fn browse_fixtures_are_isolated_and_cleaned_up() {
     assert!(std::path::Path::new(&second_path).is_file());
 }
 
+fn wide_table() -> (TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.sqlite");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE wide(id INTEGER PRIMARY KEY, category TEXT, payload TEXT);
+         WITH RECURSIVE seq(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id < 105)
+         INSERT INTO wide SELECT id, CASE WHEN id%2=0 THEN 'even' ELSE 'odd' END,
+            printf('%065536d',id) FROM seq;
+         CREATE VIEW varied AS SELECT id, CASE WHEN id<10 OR id%2=0 THEN payload ELSE 'small' END AS payload FROM wide;
+         CREATE VIEW tiny AS SELECT id FROM wide;",
+    ).unwrap();
+    (dir, path.to_str().unwrap().to_owned())
+}
+
+fn sorted(name: &str, page: u64) -> BrowsePageRequest {
+    BrowsePageRequest {
+        sort_column: Some("id".into()),
+        sort_direction: Some("asc".into()),
+        page,
+        ..req(name)
+    }
+}
+
+fn ids(page: &app::BrowsePage) -> Vec<u64> {
+    page.rows
+        .iter()
+        .map(|row| int_digits(&row[0]).parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn wide_pages_keep_every_id_forward_backward_and_after_switching_views() {
+    let (_dir, path) = wide_table();
+    let app = Db900App::new();
+    let sid = &app.connect_sqlite(&path).unwrap().session_id;
+    let read = |name, page| app.browse_page(sid, sorted(name, page)).unwrap();
+    let first = read("wide", 0);
+    assert_eq!(ids(&first), (1..=7).collect::<Vec<_>>());
+    assert!(first.truncated);
+    let mut seen = Vec::new();
+    for index in 0..15 {
+        let page = read("wide", index);
+        assert_eq!(page.page, index);
+        assert_eq!(page.page_size, 100);
+        assert_eq!(page.truncated, index < 14);
+        seen.extend(ids(&page));
+    }
+    assert_eq!(seen, (1..=105).collect::<Vec<_>>());
+    for index in (0..15).rev() {
+        let start = 1 + index * 7;
+        assert_eq!(
+            ids(&read("wide", index)),
+            (start..start + 7).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(ids(&read("tiny", 1)), (101..=105).collect::<Vec<_>>());
+    // Jump to an uncached page in a differently sized view, then traverse it.
+    let third = ids(&read("varied", 2));
+    let mut varied = Vec::new();
+    for index in 0..=105 {
+        let page = read("varied", index);
+        if index == 2 {
+            assert_eq!(ids(&page), third);
+        }
+        varied.extend(ids(&page));
+        if !page.truncated {
+            break;
+        }
+        assert!(!page.rows.is_empty());
+    }
+    assert_eq!(varied, (1..=105).collect::<Vec<_>>());
+    assert_eq!(read("wide", 0), first);
+}
+
+#[test]
+fn wide_page_offsets_are_scoped_to_filter_values_and_sort_order() {
+    let (_dir, path) = wide_table();
+    let app = Db900App::new();
+    let sid = &app.connect_sqlite(&path).unwrap().session_id;
+    let read = |page, category: &str, direction: &str| {
+        let mut request = sorted("wide", page);
+        request.filter_column = Some("category".into());
+        request.filter_value = Some(category.into());
+        request.sort_direction = Some(direction.into());
+        ids(&app.browse_page(sid, request).unwrap())
+    };
+    assert_eq!(read(1, "odd", "asc"), [15, 17, 19, 21, 23, 25, 27]);
+    assert_eq!(read(1, "even", "desc"), [90, 88, 86, 84, 82, 80, 78]);
+    assert_eq!(read(0, "odd", "desc"), [105, 103, 101, 99, 97, 95, 93]);
+    assert_eq!(read(1, "odd", "desc"), [91, 89, 87, 85, 83, 81, 79]);
+    assert_eq!(read(0, "odd", "desc"), [105, 103, 101, 99, 97, 95, 93]);
+    assert_eq!(
+        ids(&app.browse_page(sid, sorted("wide", 0)).unwrap()),
+        [1, 2, 3, 4, 5, 6, 7]
+    );
+}
+
+#[test]
+fn a_row_larger_than_one_browse_page_cannot_be_skipped() {
+    let (_dir, path) = wide_table();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW oversized AS SELECT id, payload, payload, payload, payload,
+             payload, payload, payload, payload FROM wide;",
+        )
+        .unwrap();
+    let app = Db900App::new();
+    let sid = &app.connect_sqlite(&path).unwrap().session_id;
+    for index in [0, 1] {
+        let error = app
+            .browse_page(sid, sorted("oversized", index))
+            .unwrap_err();
+        assert!(error.to_string().contains("limit.batch_bytes"));
+        assert!(!error.to_string().contains("oversized"));
+    }
+    assert_eq!(
+        app.browse_page(sid, sorted("tiny", 0)).unwrap().rows.len(),
+        100
+    );
+}
+
 #[test]
 fn first_page_is_100_rows_and_labeled_unstable() {
     let (_dir, path) = seeded_db();

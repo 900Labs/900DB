@@ -5,13 +5,17 @@
 //! enum; scalar filter values are bound, never interpolated. Offset paging is
 //! labeled unstable — this module does not emit keyset predicates.
 
+use std::collections::VecDeque;
+
 use db900db_connectors::{
-    ColumnDescriptor, ContractError, DbValue, ErrorCategory, RetryClassification,
+    BatchResult, ColumnDescriptor, ContractError, DbValue, ErrorCategory, ExecuteRequest,
+    LimitKind, Limits, RetryClassification,
 };
 
 use crate::quote::quote_qualified;
+use crate::SqliteAdapter;
 
-/// Default / only browse page size in this build (BUILD-SPEC browse: 100).
+/// Maximum browse page size in this build (BUILD-SPEC browse: 100).
 pub const BROWSE_PAGE_SIZE: usize = 100;
 
 /// Wire label for offset paging (no usable keyset in this build).
@@ -52,7 +56,7 @@ pub struct BrowseSpec {
     pub filter_value: Option<String>,
     pub sort_column: Option<String>,
     pub sort_direction: SortDirection,
-    /// 0-based page index. `skip = page * BROWSE_PAGE_SIZE`.
+    /// 0-based page index. A byte-limited page can contain fewer than 100 rows.
     pub page: u64,
 }
 
@@ -61,9 +65,96 @@ pub struct BrowseSpec {
 pub struct CompiledBrowse {
     pub sql: String,
     pub params: Vec<DbValue>,
-    pub skip: u64,
+    pub page: u64,
     pub page_size: usize,
     pub paging: &'static str,
+}
+
+/// Recent page starts for one generated read on one connection. Bound memory
+/// even for a long traversal. No rows or SQLite statements survive the read.
+#[derive(Default)]
+pub struct BrowseOffsets {
+    view: Option<(String, Vec<DbValue>, Limits)>,
+    starts: VecDeque<(u64, u64)>,
+}
+
+impl BrowseOffsets {
+    const CAPACITY: usize = 64;
+
+    pub fn read(
+        &mut self,
+        conn: &rusqlite::Connection,
+        compiled: &CompiledBrowse,
+        limits: &Limits,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<BatchResult, ContractError> {
+        let page = compiled.page;
+        let same_view = self.view.as_ref().is_some_and(|(sql, params, budget)| {
+            sql == &compiled.sql && params == &compiled.params && budget == limits
+        });
+        if !same_view || page == 0 {
+            self.starts.clear();
+            self.view = Some((compiled.sql.clone(), compiled.params.clone(), *limits));
+        }
+        // Rebuild an evicted or never-visited boundary from the closest
+        // earlier one in a single pass, including the byte limit on each page.
+        let (known_page, skip) = self
+            .starts
+            .iter()
+            .rev()
+            .find(|(index, _)| *index <= page)
+            .copied()
+            .unwrap_or((0, 0));
+        let request = ExecuteRequest {
+            sql: compiled.sql.clone(),
+            params: compiled.params.clone(),
+            skip,
+        };
+        // A rewind or refresh invalidates later starts. While rebuilding,
+        // keep the preceding pages too, so another Previous stays cheap.
+        while self
+            .starts
+            .back()
+            .is_some_and(|(index, _)| *index >= known_page)
+        {
+            self.starts.pop_back();
+        }
+        let mut index = known_page;
+        let mut start = skip;
+        let batch = SqliteAdapter::read_window(
+            conn,
+            &request,
+            limits,
+            page - known_page,
+            |next| {
+                self.remember(index, start);
+                index += 1;
+                start = next;
+            },
+            cancelled,
+        )?;
+        let delivered = batch.envelope.rows.len() as u64;
+        if batch.truncated && delivered == 0 {
+            return Err(crate::error::resource_limit(
+                "A row exceeds the Browse page size limit. Select fewer columns in Query.",
+                LimitKind::BatchBytes.label(),
+            ));
+        }
+        if delivered > 0 {
+            self.remember(page, start);
+            if batch.truncated {
+                self.remember(page + 1, start + delivered);
+            }
+        }
+        Ok(batch)
+    }
+
+    fn remember(&mut self, page: u64, offset: u64) {
+        if self.starts.len() == Self::CAPACITY {
+            self.starts.pop_front();
+        }
+        self.starts.push_back((page, offset));
+    }
 }
 
 /// Compile a browse request. Rejects unknown filter/sort columns, empty object
@@ -79,9 +170,10 @@ pub fn compile_browse(
             "sqlite.browse_empty_object",
         ));
     }
-    let skip = spec
-        .page
-        .checked_mul(BROWSE_PAGE_SIZE as u64)
+    // Even the end of a full page must fit the offset counter.
+    spec.page
+        .checked_add(1)
+        .and_then(|end| end.checked_mul(BROWSE_PAGE_SIZE as u64))
         .ok_or_else(|| {
             browse_error(
                 "browse refused: page index exceeds the offset ceiling",
@@ -114,7 +206,7 @@ pub fn compile_browse(
     Ok(CompiledBrowse {
         sql,
         params,
-        skip,
+        page: spec.page,
         page_size: BROWSE_PAGE_SIZE,
         paging: PAGING_UNSTABLE,
     })
@@ -180,11 +272,57 @@ mod tests {
     }
 
     #[test]
+    fn bounded_bookmarks_recover_evicted_pages_and_follow_bound_values() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, category TEXT, payload TEXT);
+             WITH RECURSIVE seq(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id < 150)
+             INSERT INTO t SELECT id, 'a', printf('%0100d', id) FROM seq;
+             INSERT INTO t SELECT id+150, 'b', 'x' FROM t WHERE category='a';",
+        )
+        .unwrap();
+        let mut offsets = BrowseOffsets::default();
+        let mut limits = db900db_connectors::DEFAULT_LIMITS;
+        // One 'a' or two 'b' rows per page, well below the row ceiling.
+        limits.batch_byte_absolute = 260;
+        let mut request = spec("t");
+        request.sort_column = Some("id".into());
+        request.filter_column = Some("category".into());
+        let mut read = |offsets: &mut BrowseOffsets, category: &str, page: u64| {
+            request.page = page;
+            request.filter_value = Some(category.into());
+            let compiled = compile_browse(&request, &cols(&["id", "category", "payload"])).unwrap();
+            let batch = offsets.read(&conn, &compiled, &limits, || false).unwrap();
+            assert!(offsets.starts.len() <= BrowseOffsets::CAPACITY);
+            batch
+                .envelope
+                .rows
+                .into_iter()
+                .map(|row| match &row.values[0] {
+                    DbValue::Integer { digits, .. } => digits.parse::<u64>().unwrap(),
+                    _ => panic!("expected integer"),
+                })
+                .collect::<Vec<_>>()
+        };
+        for page in 0..150 {
+            assert_eq!(read(&mut offsets, "a", page), [page + 1]);
+        }
+        // A backward jump beyond the cache refills earlier page starts.
+        assert_eq!(read(&mut offsets, "a", 72), [73]);
+        assert!(offsets.starts.contains(&(71, 71)));
+        for page in (0..72).rev() {
+            assert_eq!(read(&mut offsets, "a", page), [page + 1]);
+        }
+        assert_eq!(read(&mut offsets, "b", 1), [153, 154]);
+        assert_eq!(read(&mut offsets, "a", 1), [2]);
+    }
+
+    #[test]
     fn quotes_schema_and_object() {
         let compiled = compile_browse(&spec("widgets"), &cols(&["id"])).expect("compile");
         assert_eq!(compiled.sql, "SELECT * FROM \"main\".\"widgets\"");
         assert!(compiled.params.is_empty());
-        assert_eq!(compiled.skip, 0);
+        assert_eq!(compiled.page, 0);
         assert_eq!(compiled.page_size, 100);
         assert_eq!(compiled.paging, PAGING_UNSTABLE);
     }
@@ -224,11 +362,19 @@ mod tests {
     }
 
     #[test]
-    fn page_offset_is_page_times_size() {
+    fn page_index_is_preserved_and_overflow_is_refused() {
         let mut s = spec("t");
         s.page = 3;
         let compiled = compile_browse(&s, &cols(&["id"])).expect("compile");
-        assert_eq!(compiled.skip, 300);
+        assert_eq!(compiled.page, 3);
+        s.page = u64::MAX;
+        assert_eq!(
+            compile_browse(&s, &cols(&["id"]))
+                .unwrap_err()
+                .label
+                .as_str(),
+            "sqlite.browse_page_overflow"
+        );
     }
 
     #[test]

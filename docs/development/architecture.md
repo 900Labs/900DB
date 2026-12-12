@@ -44,11 +44,15 @@ Tauri capabilities expose only named application commands. Remote navigation, po
 
 The core supervisor tracks operation IDs, generations, lanes, cancellation requests and terminal states. In the SQLite query editor, `start_query` returns a bounded batch. Each `next_batch` requires the previous reply's single-use `next_token` for the same session. It re-executes the SQL and skips delivered rows. This provides no snapshot guarantee if the data or row order changes. `execute_query` remains a one-shot read. Generated Browse pages use a separate command, `browse_page`.
 
+SQLite Browse stops at 100 rows or an estimated 512 KiB. Each session remembers up to 64 page offsets for one generated query and its bound values. The next offset advances by the number of rows delivered. To revisit an older page, the adapter reconstructs missing boundaries in one scan, discarding earlier rows. A row too large to fit by itself causes a resource error. The pager retains no earlier result rows or live SQLite cursor. Each read can see changes made since the last page.
+
 The native core limits each preview batch to 100 rows and an estimated 512 KiB. It counts the adapter's envelope estimates toward a cumulative 1,000-row or 8 MiB ceiling. `truncated` indicates that the engine found more rows. A null `next_token` ends the pull even when `truncated` is true. An exact fit can be complete. Empty batches never advance a preview.
 
 The renderer accepts progress, failures and completion only for the current request. Clearing or blanking the editor's result stops further pulls. Browse pages, object descriptions and schema discovery also discard replies superseded by a newer request or session change.
 
 Interactive concurrency is globally capped and normally limited to one active operation per connection/session. Exports bypass renderer row materialization and stream from adapter to a temporary file. Open-database and export destinations are chosen in native OS dialogs; the renderer does not transmit filesystem paths.
+
+The native core checks CSV and NDJSON destinations against open SQLite connections, the configured workspace database and their journal, WAL and shared-memory paths. It checks before creating the temporary file and again after syncing. A lock serializes the final check and rename with opening and registering database files in this app instance. The lock is released during streaming.
 
 Each native export exclusively creates a randomized temporary file beside the destination. On Unix, access starts at owner read/write or more restrictive permissions. Before publication the writer flushes its buffer, calls `sync_all`, compares the temporary directory entry with the open file and checks the cancellation flag again. It publishes with a same-directory rename. A cancellation observed before publication aborts the export. A successful rename determines completion even if a cancellation request arrives later.
 

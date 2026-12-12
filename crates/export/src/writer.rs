@@ -92,13 +92,24 @@ impl<E: RowEncoder> StreamingWriter<E> {
     /// the file. The final check precedes the rename. Once publication starts,
     /// the rename outcome determines the result, even if a late cancel arrives.
     pub fn finalize_with_cancel(self, cancel: &AtomicBool) -> Result<ExportResult, ExportError> {
-        self.finalize_with_sync(cancel, fs::File::sync_all)
+        self.finalize_checked(cancel, |_| Ok(()))
     }
 
-    fn finalize_with_sync(
+    /// Check the destination after syncing the export and hold the returned
+    /// guard through publication. A failed check discards the temporary file.
+    pub fn finalize_checked<G>(
+        self,
+        cancel: &AtomicBool,
+        check: impl FnOnce(&Path) -> Result<G, ExportError>,
+    ) -> Result<ExportResult, ExportError> {
+        self.finalize_with_sync(cancel, fs::File::sync_all, check)
+    }
+
+    fn finalize_with_sync<G>(
         mut self,
         cancel: &AtomicBool,
         sync: impl FnOnce(&fs::File) -> io::Result<()>,
+        check: impl FnOnce(&Path) -> Result<G, ExportError>,
     ) -> Result<ExportResult, ExportError> {
         let writer = self.file.as_mut().ok_or(ExportError::Aborted)?;
         if cancel.load(Ordering::Acquire) {
@@ -106,6 +117,14 @@ impl<E: RowEncoder> StreamingWriter<E> {
         }
         writer.flush().map_err(io_error)?;
         sync(writer.get_ref().as_file()).map_err(io_error)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
+        let approval = check(&self.target);
+        if cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
+        let _publication_guard = approval?;
         let file = self.take_owned_file()?;
         if cancel.load(Ordering::Acquire) {
             return Err(ExportError::Cancelled);
@@ -202,19 +221,23 @@ mod tests {
                 })
                 .unwrap();
             let cancel = AtomicBool::new(false);
-            let result = writer.finalize_with_sync(&cancel, |file| {
-                assert_eq!(
-                    file.metadata()?.len(),
-                    b"true\r\n".len() as u64,
-                    "flush precedes sync"
-                );
-                if fail_sync {
-                    return Err(io::Error::new(io::ErrorKind::StorageFull, "private path"));
-                }
-                file.sync_all()?;
-                cancel.store(true, Ordering::Release);
-                Ok(())
-            });
+            let result = writer.finalize_with_sync(
+                &cancel,
+                |file| {
+                    assert_eq!(
+                        file.metadata()?.len(),
+                        b"true\r\n".len() as u64,
+                        "flush precedes sync"
+                    );
+                    if fail_sync {
+                        return Err(io::Error::new(io::ErrorKind::StorageFull, "private path"));
+                    }
+                    file.sync_all()?;
+                    cancel.store(true, Ordering::Release);
+                    Ok(())
+                },
+                |_| -> Result<(), ExportError> { panic!("stopped before the destination check") },
+            );
             let error = result.unwrap_err();
             if fail_sync {
                 assert!(!format!("{error} {error:?}").contains("private path"));

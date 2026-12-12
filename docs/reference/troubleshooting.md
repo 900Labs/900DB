@@ -21,6 +21,7 @@ Cancelling the operating-system file dialog creates no session. The start screen
 
 The message identifies the failed operation and ends with a label such as `[sqlite.query]`. SQLite can include your SQL, a file path or text from a trigger in its original error. 900DB replaces that text with guidance based on the error code.
 
+- For `[limit.batch_bytes]` in Browse, a row is too large for one page. Use Query to select fewer columns or a shorter part of a large value.
 - For `[sqlite.query]`, check the syntax and the table and column names in the active database. If a constraint rejected a change, check the values against the table rules.
 - For `[sqlite.connection]`, check that the database file is still in place and that you have permission to open it. If the file could not be reopened read-only, the session keeps its previous mode. Disconnect to end write access.
 
@@ -28,9 +29,11 @@ The editor draft and local [query history](data-handling.md) can still contain t
 
 ### Export file errors
 
+For `[export_protected_destination]`, choose a new filename away from your database and workspace files. The app refused to replace a protected file. See [export file safety](../user-guide/exports.md).
+
 For `[export_io]`, check that the destination folder still exists, that you can create and rename files there, and that enough free space remains for the new export alongside any previous version. Close applications holding the destination open or try a new name in a private folder.
 
-If an export was interrupted, check the selected folder for a `.900db-` temporary file. You may need to show hidden files. Only remove it after confirming that it belongs to your interrupted export and that no export is using it. See [file safety](../user-guide/exports.md#file-safety).
+If an export was interrupted, check the selected folder for a `.900db-` temporary file. You may need to show hidden files. Only remove it after confirming that it belongs to your interrupted export and that no export is using it. See [file safety](../user-guide/exports.md).
 
 ### Elevation refused (file not writable)
 

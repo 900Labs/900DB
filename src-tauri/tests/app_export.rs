@@ -43,6 +43,7 @@ use std::time::Duration;
 
 use db900db_connectors::DbValue;
 use db900db_core::{OperationLane, OperationState};
+use db900db_meta::store::DB_FILE_NAME;
 use rusqlite::Connection;
 
 // The `app` core lives in the binary crate; include it directly so this
@@ -133,6 +134,346 @@ fn app_cancelling_save() -> (Db900App, Arc<Mutex<Vec<String>>>) {
         })
     };
     (Db900App::with_hooks(hook, Arc::new(|_| true)), suggested)
+}
+
+fn sqlite_companion(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn assert_export_protected(app: &Db900App, session: &str, format: ExportFormat) {
+    let error = app.export_query(session, "SELECT 42", format).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Choose a different export destination. The selected path is protected because it \
+         belongs to an open SQLite database or the local workspace. [export_protected_destination]"
+    );
+}
+
+#[test]
+fn exports_preserve_every_open_database_and_the_workspace() {
+    for format in [ExportFormat::Csv, ExportFormat::Ndjson] {
+        let fixture = Fixture::new();
+        let other = Fixture::new();
+        let database = Path::new(&fixture.database);
+        let other_database = Path::new(&other.database);
+        let workspace = fixture._root.path().join("workspace");
+        let workspace_database = workspace.join(DB_FILE_NAME);
+        let chosen = Arc::new(Mutex::new(PathBuf::new()));
+        let choose = Arc::clone(&chosen);
+        let app = Db900App::with_hooks_and_meta_dir(
+            Arc::new(move |_| Some(choose.lock().unwrap().clone())),
+            Arc::new(|_| true),
+            &workspace,
+        );
+        let session = app.connect_sqlite(&fixture.database).unwrap().session_id;
+        let other_session = app.connect_sqlite(&other.database).unwrap().session_id;
+        app.save_draft("SELECT id FROM export_sample").unwrap();
+        app.execute_query(&session, "SELECT label FROM export_sample")
+            .unwrap();
+        let history = app.list_history(10).unwrap();
+        assert_eq!(history.len(), 1);
+        let databases = [database, other_database, &workspace_database];
+        let contents = databases.map(|path| fs::read(path).unwrap());
+
+        for path in databases {
+            *chosen.lock().unwrap() = path.to_owned();
+            assert_export_protected(&app, &session, format);
+            for suffix in ["-wal", "-shm", "-journal", "-WaL"] {
+                let companion = sqlite_companion(path, suffix);
+                assert!(!companion.exists());
+                *chosen.lock().unwrap() = companion.clone();
+                assert_export_protected(&app, &session, format);
+                assert!(!companion.exists());
+            }
+        }
+        // An ordinary file, including another name ending in -wal, can be
+        // replaced. The refusal is scoped to the live SQLite file families.
+        let output = fixture.output.join("unrelated-wal");
+        fs::write(&output, b"old export").unwrap();
+        *chosen.lock().unwrap() = output.clone();
+        let ExportOutcome::Completed { summary } =
+            app.export_query(&session, "SELECT 42", format).unwrap()
+        else {
+            panic!("ordinary replacement did not complete");
+        };
+        let exported = fs::read(&output).unwrap();
+        assert_eq!(summary.rows_written, 1);
+        assert_eq!(summary.bytes_written, exported.len() as u64);
+        match format {
+            ExportFormat::Csv => assert_eq!(exported, b"42\r\n"),
+            ExportFormat::Ndjson => assert_eq!(
+                serde_json::from_slice::<Vec<DbValue>>(&exported).unwrap(),
+                vec![DbValue::Integer {
+                    digits: "42".into(),
+                    bits: 64,
+                    signed: true
+                }]
+            ),
+        }
+
+        app.close_session(&session).unwrap();
+        app.close_session(&other_session).unwrap();
+        drop(app);
+        for (path, original) in databases.into_iter().zip(contents) {
+            assert_eq!(fs::read(path).unwrap(), original);
+        }
+        assert_files(
+            fixture._root.path(),
+            &[database, &fixture.output, &workspace],
+        );
+        assert_files(other._root.path(), &[other_database, &other.output]);
+        assert_files(&workspace, &[&workspace_database]);
+        assert_files(&fixture.output, &[&output]);
+
+        let reopened = Db900App::with_meta_dir(&workspace);
+        assert_eq!(
+            reopened.load_draft().unwrap().as_deref(),
+            Some("SELECT id FROM export_sample")
+        );
+        assert_eq!(reopened.list_history(10).unwrap(), history);
+        for database in [database, other_database] {
+            let session = reopened.connect_sqlite(database.to_str().unwrap()).unwrap();
+            let query = reopened
+                .execute_query(&session.session_id, "SELECT count(*) FROM export_sample")
+                .unwrap();
+            assert!(matches!(
+                query.rows[0].as_slice(),
+                [DbValue::Integer { digits, .. }] if digits == "3"
+            ));
+        }
+    }
+}
+
+#[test]
+fn export_protects_workspace_storage_when_metadata_open_is_refused() {
+    let fixture = Fixture::new();
+    let workspace = fixture._root.path().join("workspace");
+    let workspace_database = workspace.join(DB_FILE_NAME);
+    drop(db900db_meta::MetaStore::open(&workspace).unwrap());
+    {
+        let conn = Connection::open(&workspace_database).unwrap();
+        conn.execute(
+            "INSERT INTO meta_migrations (version, applied_at)
+             SELECT max(version) + 1, 0 FROM meta_migrations",
+            [],
+        )
+        .unwrap();
+    }
+    let original = fs::read(&workspace_database).unwrap();
+    for format in [ExportFormat::Csv, ExportFormat::Ndjson] {
+        let target = workspace_database.clone();
+        let app = Db900App::with_hooks_and_meta_dir(
+            Arc::new(move |_| Some(target.clone())),
+            Arc::new(|_| true),
+            &workspace,
+        );
+        assert!(app.load_draft().is_err());
+        let session = app.connect_sqlite(&fixture.database).unwrap().session_id;
+        assert_export_protected(&app, &session, format);
+        assert_eq!(fs::read(&workspace_database).unwrap(), original);
+        assert_files(&workspace, &[&workspace_database]);
+    }
+}
+
+#[test]
+fn exports_protect_real_wal_and_shared_memory_files_and_their_hardlinks() {
+    let fixture = Fixture::new();
+    let database = Path::new(&fixture.database);
+    let writer = Connection::open(database).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL; INSERT INTO export_sample VALUES (4, 'delta', 0, NULL);",
+        )
+        .unwrap();
+    let wal = sqlite_companion(database, "-wal");
+    let shm = sqlite_companion(database, "-shm");
+    let wal_alias = fixture.output.join("alternate-wal-name");
+    let main_alias = fixture.output.join("alternate-database-name");
+    fs::hard_link(&wal, &wal_alias).unwrap();
+    fs::hard_link(database, &main_alias).unwrap();
+    let paths = [
+        database,
+        wal.as_path(),
+        shm.as_path(),
+        &wal_alias,
+        &main_alias,
+    ];
+    for format in [ExportFormat::Csv, ExportFormat::Ndjson] {
+        for target in paths {
+            let app = app_saving_to(target);
+            let session = app.connect_sqlite(&fixture.database).unwrap().session_id;
+            let original = paths.map(|path| fs::read(path).unwrap());
+            assert_export_protected(&app, &session, format);
+            for (path, contents) in paths.into_iter().zip(original) {
+                assert_eq!(fs::read(path).unwrap(), contents);
+            }
+            assert_files(
+                fixture._root.path(),
+                &[database, &wal, &shm, &fixture.output],
+            );
+            assert_files(&fixture.output, &[&wal_alias, &main_alias]);
+        }
+    }
+    assert_eq!(
+        writer
+            .query_row("SELECT count(*) FROM export_sample", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+}
+
+#[test]
+fn export_preserves_a_live_rollback_journal() {
+    let fixture = Fixture::new();
+    let database = Path::new(&fixture.database);
+    let writer = Connection::open(database).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE;
+             UPDATE export_sample SET label = 'uncommitted'",
+        )
+        .unwrap();
+    let journal = sqlite_companion(database, "-journal");
+    let app = app_saving_to(&journal);
+    let session = app.connect_sqlite(&fixture.database).unwrap().session_id;
+    let original = fs::read(&journal).unwrap();
+    assert!(!original.is_empty());
+    assert_export_protected(&app, &session, ExportFormat::Ndjson);
+    assert_eq!(fs::read(&journal).unwrap(), original);
+    assert_files(fixture._root.path(), &[database, &journal, &fixture.output]);
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_files(fixture._root.path(), &[database, &fixture.output]);
+}
+
+#[cfg(unix)]
+#[test]
+fn exports_protect_symlinked_paths_and_companions_at_both_names() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let database = Path::new(&fixture.database);
+    let original = fs::read(database).unwrap();
+    let directory_alias = fixture.output.join("directory-alias");
+    symlink(fixture._root.path(), &directory_alias).unwrap();
+    let selected_database = fixture.output.join("selected.sqlite");
+    symlink(database, &selected_database).unwrap();
+    let paths = [
+        directory_alias.join(database.file_name().unwrap()),
+        selected_database.clone(),
+        sqlite_companion(
+            &directory_alias.join(database.file_name().unwrap()),
+            "-journal",
+        ),
+        sqlite_companion(&selected_database, "-shm"),
+    ];
+    for format in [ExportFormat::Csv, ExportFormat::Ndjson] {
+        for target in &paths {
+            let app = app_saving_to(target);
+            let session = app
+                .connect_sqlite(selected_database.to_str().unwrap())
+                .unwrap()
+                .session_id;
+            assert_export_protected(&app, &session, format);
+            assert_eq!(fs::read(database).unwrap(), original);
+            assert_files(fixture._root.path(), &[database, &fixture.output]);
+            assert_files(&fixture.output, &[&directory_alias, &selected_database]);
+        }
+    }
+}
+
+fn pause_export_test_connection(
+    app: &Db900App,
+    session: &str,
+    steps: i32,
+) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    app.inspect_test_connection(session, |conn, _| {
+        let mut pause = Some((entered_tx, resume_rx));
+        conn.progress_handler(
+            steps,
+            Some(move || {
+                if let Some((entered, resume)) = pause.take() {
+                    let _ = entered.send(());
+                    return resume.recv_timeout(TIMEOUT).is_err();
+                }
+                false
+            }),
+        )
+        .unwrap();
+    });
+    (entered_rx, resume_tx)
+}
+
+#[test]
+fn export_rechecks_a_database_opened_while_rows_are_streaming() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    for format in [ExportFormat::Csv, ExportFormat::Ndjson] {
+        let fixture = Fixture::new();
+        let other = Fixture::new();
+        let target = Path::new(&other.database);
+        let original = fs::read(target).unwrap();
+        let app = app_saving_to(target);
+        let session = app.connect_sqlite(&fixture.database).unwrap().session_id;
+        let (entered_rx, resume_tx) = pause_export_test_connection(&app, &session, 500);
+
+        std::thread::scope(|scope| {
+            let export = scope.spawn(|| {
+                app.export_query(
+                    &session,
+                    "SELECT a.id, hex(zeroblob(512)) FROM export_sample a, export_sample b,
+                     export_sample c, export_sample d, export_sample e, export_sample f",
+                    format,
+                )
+            });
+            entered_rx
+                .recv_timeout(TIMEOUT)
+                .expect("export reached SQLite");
+            assert_eq!(fs::read_dir(other._root.path()).unwrap().count(), 3);
+            let other_session = app.connect_sqlite(&other.database).unwrap().session_id;
+            resume_tx.send(()).unwrap();
+            let error = export.join().unwrap().unwrap_err().to_string();
+            assert!(error.ends_with("[export_protected_destination]"), "{error}");
+            assert_eq!(
+                app.supervisor_operation_state(&session),
+                Some(OperationState::Failed)
+            );
+            app.close_session(&other_session).unwrap();
+        });
+        assert_eq!(fs::read(target).unwrap(), original);
+        assert_files(other._root.path(), &[target, &other.output]);
+    }
+}
+
+#[test]
+fn export_protects_a_closing_database_while_a_worker_still_owns_its_connection() {
+    let fixture = Fixture::new();
+    let other = Fixture::new();
+    let target = Path::new(&other.database);
+    let original = fs::read(target).unwrap();
+    let mut app = app_saving_to(target);
+    app.set_test_concurrency_cap(2);
+    let session = app.connect_sqlite(&fixture.database).unwrap().session_id;
+    let other_session = app.connect_sqlite(&other.database).unwrap().session_id;
+    let (entered, resume) = pause_export_test_connection(&app, &other_session, 1);
+    std::thread::scope(|scope| {
+        let read =
+            scope.spawn(|| app.execute_query(&other_session, "SELECT id FROM export_sample"));
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("SQLite reached the read");
+        app.close_session(&other_session).unwrap();
+        assert_export_protected(&app, &session, ExportFormat::Csv);
+        resume.send(()).unwrap();
+        assert!(read.join().unwrap().is_err());
+    });
+
+    assert_eq!(fs::read(target).unwrap(), original);
+    assert_files(other._root.path(), &[target, &other.output]);
 }
 
 #[test]

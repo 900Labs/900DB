@@ -50,6 +50,8 @@ pub struct ExportResult {
 /// - [`ExportError::Cancelled`] — a cooperative cancel token was observed by the
 ///   streaming pipeline. The writer attempts cleanup and leaves the target
 ///   untouched. Surfaced by [`crate::pipeline::stream`].
+/// - [`ExportError::ProtectedDestination`] — a native destination check refused
+///   to replace a file in active use.
 #[derive(Debug)]
 pub enum ExportError {
     Io(std::io::Error),
@@ -58,6 +60,8 @@ pub enum ExportError {
     Aborted,
     /// The export was cooperatively cancelled mid-stream.
     Cancelled,
+    /// The chosen destination is protected by the caller.
+    ProtectedDestination,
 }
 
 impl ExportError {
@@ -69,6 +73,7 @@ impl ExportError {
             ExportError::Contract(_) => "export_contract",
             ExportError::Aborted => "export_aborted",
             ExportError::Cancelled => "export_cancelled",
+            ExportError::ProtectedDestination => "export_protected_destination",
         }
     }
 }
@@ -90,6 +95,7 @@ impl fmt::Display for ExportError {
             ExportError::Cancelled => {
                 write!(f, "export cancelled by cancel token")
             }
+            ExportError::ProtectedDestination => write!(f, "export destination is protected"),
         }
     }
 }
@@ -101,7 +107,8 @@ impl std::error::Error for ExportError {
             ExportError::Encode(_)
             | ExportError::Contract(_)
             | ExportError::Aborted
-            | ExportError::Cancelled => None,
+            | ExportError::Cancelled
+            | ExportError::ProtectedDestination => None,
         }
     }
 }

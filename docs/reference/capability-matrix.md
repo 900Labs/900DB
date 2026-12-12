@@ -11,7 +11,7 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | SSH tunnel | Post | Post | N/A | Post |
 | Lazy object discovery | MVP | MVP | Dev builds (names on connect; columns on expand) | MVP |
 | Structure/native definition inspection | MVP | MVP | Dev builds (tables/views/columns) | MVP where authoritative |
-| Table/document browse | MVP | MVP | Dev builds (100-row tab, bound filter/sort, unstable offset) | MVP |
+| Table/document browse | MVP | MVP | Dev builds (up to 100 rows or an estimated 512 KiB per page, bound filter/sort, unstable offset) | MVP |
 | Native SQL workbench | MVP | MVP | Dev builds | N/A |
 | Blank query / Clear result | MVP | MVP | Dev builds (one workspace; Mod+W alias) | MVP |
 | Typed find/aggregation workbench | N/A | N/A | N/A | MVP |
@@ -23,7 +23,7 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Visual schema designer | Post | Post | Post | Post, engine-native |
 | Cell copy (display / raw / typed) | MVP | MVP | Dev builds | MVP |
 | Inspect value | MVP | MVP | Dev builds (modal in this tree; not packaged) | MVP |
-| CSV and typed JSON export | MVP | MVP | Dev builds (Query editor SQL via native save dialog) | MVP, canonical Extended JSON |
+| CSV and typed NDJSON export | MVP | MVP | Dev builds (Query editor SQL via native save dialog, open SQLite and workspace files protected) | MVP, canonical Extended JSON |
 | Browse page / selection / filter export | MVP | MVP | Planned (not this build) | MVP |
 | Import | Post | Post | Post | Post |
 | Backup/restore | Future, engine-native | Future, engine-native | Future, SQLite API | Future, engine-native |

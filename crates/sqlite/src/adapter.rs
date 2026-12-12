@@ -384,6 +384,20 @@ impl SqliteAdapter {
         limits: &Limits,
         cancelled: impl Fn() -> bool,
     ) -> Result<BatchResult, ContractError> {
+        Self::read_window(conn, request, limits, 0, |_| {}, cancelled)
+    }
+
+    /// Skip a known row prefix, then count any remaining whole Browse pages
+    /// using the same byte and row boundaries as the returned batch. Query
+    /// pulls already know their exact row offset and never skip whole pages.
+    pub(crate) fn read_window(
+        conn: &Connection,
+        request: &ExecuteRequest,
+        limits: &Limits,
+        mut pages_to_skip: u64,
+        mut next_page: impl FnMut(u64),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<BatchResult, ContractError> {
         let prepared = Self::prepare_read_only(conn, &request.sql);
         check_before_step(&cancelled)?;
         let mut stmt = prepared?;
@@ -406,7 +420,10 @@ impl SqliteAdapter {
             .map_err(error::normalize)?;
 
         let mut collected: Vec<Row> = Vec::new();
-        let mut total_bytes: usize = 32; // envelope framing estimate
+        let framing = Envelope::empty().estimated_encoded_bytes();
+        let mut total_bytes = framing;
+        let mut page_start = request.skip;
+        let mut page_rows = 0;
         let mut truncated = false;
         let mut skipped: u64 = 0;
 
@@ -423,7 +440,7 @@ impl SqliteAdapter {
                     None => break,
                 }
             }
-            if collected.len() >= limits.batch_row_absolute {
+            if pages_to_skip == 0 && page_rows >= limits.batch_row_absolute {
                 // At the row ceiling: probe one more step to decide truncation.
                 if rows.next().map_err(error::normalize)?.is_some() {
                     truncated = true;
@@ -442,14 +459,30 @@ impl SqliteAdapter {
                 row_bytes += dbv.estimated_encoded_bytes();
                 cells.push(dbv);
             }
-            if total_bytes + row_bytes > limits.batch_byte_absolute {
-                // Including this row would exceed the byte ceiling: stop and
-                // mark truncated (the row is NOT included; batch stays bounded).
-                truncated = true;
-                break;
+            if page_rows == limits.batch_row_absolute
+                || total_bytes + row_bytes > limits.batch_byte_absolute
+            {
+                if pages_to_skip == 0 || page_rows == 0 {
+                    truncated = true;
+                    break;
+                }
+                // This row is the first row of the next page. Do not lose it
+                // when reconstructing an earlier boundary after a cache miss.
+                pages_to_skip -= 1;
+                page_start += page_rows as u64;
+                next_page(page_start);
+                page_rows = 0;
+                total_bytes = framing;
+                if total_bytes + row_bytes > limits.batch_byte_absolute {
+                    truncated = true;
+                    break;
+                }
             }
             total_bytes += row_bytes;
-            collected.push(Row { values: cells });
+            page_rows += 1;
+            if pages_to_skip == 0 {
+                collected.push(Row { values: cells });
+            }
         }
 
         let envelope = Envelope { rows: collected };
