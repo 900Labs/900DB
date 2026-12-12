@@ -120,7 +120,7 @@ Every entry point resolves to one stable command id in the versioned native regi
 | --- | --- | --- | --- |
 | `query.new` | Blank the one query workspace | `Mod+T` | Today |
 | `query.run_current` | Run the current native statement (reviewed) | `Mod+Enter` | Today |
-| `query.cancel` | Request cancellation of the active operation | `Mod+.` | Today |
+| `query.cancel` | Request cancellation in the visible tab when both tabs are busy, otherwise in the only busy tab | `Mod+.` | Today |
 | `query.clear_result` | Clear the displayed result | - | Today |
 | `activity.clear_history` | Clear the local activity history | - | Today |
 | `query.begin` | Begin an explicit transaction (reviewed) | - | Planned |

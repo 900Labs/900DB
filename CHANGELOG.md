@@ -32,6 +32,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- When a Query preview and Browse page overlap, Cancel now targets the visible tab. You can still cancel a lone background query from Browse.
 - Cancel can interrupt a slow SQLite Query while the first or a later batch is running. Rows already shown stay visible. A competing schema lookup or mode change may ask you to retry once the query stops.
 
 - SQLite discovery includes tables and views such as `sqliteSales` while keeping the reserved `sqlite_` prefix hidden.

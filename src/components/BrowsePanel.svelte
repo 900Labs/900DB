@@ -14,6 +14,7 @@
     isCurrentSession,
     object,
     commandContext,
+    onCancelBeforeRead,
     onStatementExecuted,
     onCellFocusChange,
     onCellContextMenu,
@@ -22,6 +23,7 @@
     sessionClosing: boolean;
     isCurrentSession: (id: string) => boolean;
     object: ObjectInfo;
+    onCancelBeforeRead?: () => void;
     onStatementExecuted?: () => void;
     commandContext: AvailabilityContext;
     onCellFocusChange?: (active: boolean) => void;
@@ -72,6 +74,7 @@
       // Invalidate its reply so it cannot start a page read afterward.
       generation++;
       loading = false;
+      onCancelBeforeRead?.();
       return;
     }
     const request = generation;

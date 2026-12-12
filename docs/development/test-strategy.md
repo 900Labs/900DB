@@ -36,6 +36,8 @@ Expect four PASS lines and a successful exit. A failure or timeout needs investi
 
 ## SQLite Query cancellation
 
+In the renderer tests, delay statement review, open a Browse object and delay its column lookup. Press `Mod+.` once with Browse visible. Release the replies and check that only the original Query starts. Repeat with both reads pending and switch tabs to check which request the menu, palette, toolbar and shortcut target. A held shortcut must not cancel the second operation after the first stops. Test actual SQLite interruption separately.
+
 In the desktop app, run this read on a disposable SQLite session. Increase the row count in the query if the result arrives too quickly to press **Cancel**.
 
 ```sql

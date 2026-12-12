@@ -296,6 +296,128 @@ for (const prerequisite of ["review_statement", "describe_object"]) {
   });
 }
 
+async function overlapReads(t, queryCommand, browseCommand) {
+  const page = await connectedPage(t);
+  await page.evaluate(({ queryCommand, browseCommand }) => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.readCalls = [];
+    window.readReplies = {};
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (["review_statement", "describe_object", "start_query", "browse_page",
+        "next_batch", "cancel_operation"].includes(command)) {
+        window.readCalls.push([command, args.sessionId, args.previewId ?? null]);
+      }
+      if ([queryCommand, browseCommand].includes(command) && !window.readReplies[command]) {
+        await new Promise((resolve, reject) => {
+          window.readReplies[command] = { resolve, reject };
+        });
+      }
+      if (command === "cancel_operation") return;
+      if (command === "start_query") {
+        return {
+          columns: ["id"], rows: [[{ kind: "text", value: "Query result" }]],
+          truncated: false, next_token: null,
+        };
+      }
+      return base(command, args);
+    };
+  }, { queryCommand, browseCommand });
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.waitForFunction((cmd) => !!window.readReplies[cmd], queryCommand);
+  await page.getByRole("treeitem").first().press("Enter");
+  await page.waitForFunction((cmd) => !!window.readReplies[cmd], browseCommand);
+  const browseTab = page.getByRole("tab", { name: "Browse", exact: true });
+  const queryTab = page.getByRole("tab", { name: "Query", exact: true });
+  assert.equal(await browseTab.getAttribute("aria-selected"), "true");
+  await page.getByText("Loading page…", { exact: true }).waitFor();
+  const calls = () => page.evaluate(() => window.readCalls);
+  const [[, , previewId]] = await calls();
+  assert.ok(Number.isSafeInteger(previewId));
+  return { page, browseTab, queryTab, calls, previewId };
+}
+
+test("Cancel routing stops a visible Browse description and preserves Query review", async (t) => {
+  const { page, browseTab, queryTab, calls, previewId } =
+    await overlapReads(t, "review_statement", "describe_object");
+  const expected = [
+    ["review_statement", "fixture", previewId],
+    ["describe_object", "fixture", null],
+  ];
+  assert.deepEqual(await calls(), expected);
+
+  await page.keyboard.down("Control");
+  await page.keyboard.down(".");
+  await page.getByRole("status").filter({ hasText: "Browse cancelled before reading rows." }).waitFor();
+  // A second keydown without a keyup is an auto-repeat, not another Cancel.
+  await page.keyboard.down(".");
+  await page.keyboard.up(".");
+  await page.keyboard.up("Control");
+  await page.evaluate(() => window.readReplies.describe_object.resolve());
+  await settle(page);
+  assert.deepEqual(await calls(), expected, "the cancelled description must not start a page");
+  await page.getByText("Refresh the page to load rows.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("grid").count(), 0);
+
+  await queryTab.click();
+  await page.getByRole("button", { name: "Running…", exact: true }).waitFor();
+  await page.evaluate(() => window.readReplies.review_statement.resolve());
+  await page.getByRole("gridcell", { name: "Query result", exact: true }).waitFor();
+  assert.ok(await page.getByRole("button", { name: "Run", exact: true }).isEnabled());
+  await browseTab.click();
+  await page.getByText("Refresh the page to load rows.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("grid").count(), 0);
+  assert.deepEqual(await calls(), [...expected, ["start_query", "fixture", previewId]]);
+});
+
+for (const visiblePane of ["Browse", "Query"]) {
+  test("Cancel routing stops visible " + visiblePane + " before the other running read", async (t) => {
+    const { page, browseTab, queryTab, calls, previewId } =
+      await overlapReads(t, "start_query", "browse_page");
+    const expected = [
+      ["review_statement", "fixture", previewId],
+      ["start_query", "fixture", previewId],
+      ["describe_object", "fixture", null],
+      ["browse_page", "fixture", null],
+    ];
+    assert.deepEqual(await calls(), expected);
+
+    const browseFirst = visiblePane === "Browse";
+    if (browseFirst) {
+      const cancel = (await menu(page, "Query")).getByRole("menuitem", { name: /^Cancel/ });
+      assert.equal(await cancel.getAttribute("aria-disabled"), "false");
+      await cancel.click();
+    } else {
+      await queryTab.click();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
+    expected.push(["cancel_operation", "fixture", browseFirst ? null : previewId]);
+    assert.deepEqual(await calls(), expected, "one Cancel must target only the visible read");
+
+    const finishCancelledRead = async (command) => {
+      await page.evaluate((command) => {
+        window.readReplies[command].reject("The operation was interrupted.");
+      }, command);
+    };
+    const interruption = page.getByRole("alert").filter({ hasText: "The operation was interrupted." });
+    await finishCancelledRead(browseFirst ? "browse_page" : "start_query");
+    await interruption.waitFor();
+    assert.equal(await page.getByRole("grid").count(), 0);
+
+    // Stay on the same tab. This separate command now targets the only busy pane.
+    if (browseFirst) await (await paletteCommand(page, "Cancel")).click();
+    else await page.keyboard.press("Control+.");
+    expected.push(["cancel_operation", "fixture", browseFirst ? previewId : null]);
+    assert.deepEqual(await calls(), expected);
+
+    await finishCancelledRead(browseFirst ? "start_query" : "browse_page");
+    await (browseFirst ? queryTab : browseTab).click();
+    await interruption.waitFor();
+    assert.equal(await page.getByRole("grid").count(), 0);
+    await settle(page);
+    assert.deepEqual(await calls(), expected, "neither cancelled read may replay");
+  });
+}
+
 for (const timing of ["between pulls", "during a pull"]) {
   test("Activity shows cancellation after Clear result when it settles " + timing, async (t) => {
     const page = await connectedPage(t);

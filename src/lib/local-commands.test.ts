@@ -263,6 +263,44 @@ afterEach(() => {
 });
 
 describe("query workspace commands", () => {
+  it("cancels Browse before a late column error, then lets a separate Cancel stop Query review", async () => {
+    ipc.discover.mockResolvedValueOnce({ objects: [SYNTHETIC_OBJECTS[1]], truncated: false });
+    await connect();
+    let finishReview!: (review: StatementReview) => void;
+    let failDescription!: (error: Error) => void;
+    ipc.reviewStatement.mockReturnValueOnce(new Promise((resolve) => { finishReview = resolve; }));
+    ipc.describeObject.mockReturnValueOnce(new Promise((_, reject) => { failDescription = reject; }));
+    await runQuery();
+    const item = document.querySelector<HTMLElement>("[role='treeitem']")!;
+    item.focus();
+    key(item, "Enter");
+    await settle();
+    expect(ipc.describeObject).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, "synthetic_invoices");
+    expect(document.querySelector("#browse-tab")?.getAttribute("aria-selected")).toBe("true");
+
+    key(item, ".", { metaKey: true });
+    await flush();
+    expect(document.querySelector("footer [role='status']")?.textContent).toBe(
+      "Browse cancelled before reading rows.",
+    );
+    key(item, ".", { metaKey: true, repeat: true });
+    failDescription(new Error("obsolete column error"));
+    await settle();
+    expect(document.activeElement).toBe(item);
+    expect(document.querySelector(".browse-panel [role='alert']")).toBeNull();
+    expect(ipc.browsePage).not.toHaveBeenCalled();
+    expect(queryAnnouncement()?.textContent).toBe("");
+
+    key(item, ".", { metaKey: true });
+    await flush();
+    expect(queryAnnouncement()?.textContent).toBe("Query cancelled before execution.");
+    finishReview(READ_REVIEW);
+    await settle();
+    expect(ipc.startQuery).not.toHaveBeenCalled();
+    expect(ipc.browsePage).not.toHaveBeenCalled();
+    expect(ipc.cancelOperation).not.toHaveBeenCalled();
+  });
+
   it("announces the final query result while Browse has focus", async () => {
     await connect();
     const announcement = queryAnnouncement();

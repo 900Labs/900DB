@@ -150,9 +150,18 @@
   let overlayOpen = $derived(paletteOpen || settingsOpen || inspectorTarget !== null ||
     discardConfirmOpen || contextMenu !== null);
 
+  // Opening an object can start Browse while Query is still waiting for a
+  // reply. Prefer the visible operation, then fall back to the only busy tab.
+  let cancelTarget = $derived.by(() => {
+    const visible = workspaceTab === "browse" ? browsePanel : queryPanel;
+    const background = workspaceTab === "browse" ? queryPanel : browsePanel;
+    if (visible?.operationActive()) return visible;
+    return background?.operationActive() ? background : null;
+  });
+
   let availabilityContext = $derived.by(() => ({
     connected: session !== null,
-    hasActiveOperation: (queryPanel?.operationActive() ?? false) || (browsePanel?.operationActive() ?? false),
+    hasActiveOperation: cancelTarget !== null,
     sessionClosing: disconnecting,
     queryReady: queryPanel !== null,
     helpInstalled,
@@ -337,8 +346,7 @@
 
   function cancelCurrentOperation(): void {
     if (!availability("query.cancel", availabilityContext).enabled) return;
-    if (queryPanel?.operationActive()) void queryPanel.cancel();
-    else void browsePanel?.cancel();
+    void cancelTarget?.cancel();
   }
 
   function runCurrentQuery(): void {
@@ -919,7 +927,8 @@
     ) {
       if (menuBar?.isOpen?.() === true) return;
       event.preventDefault();
-      cancelCurrentOperation();
+      // A held shortcut must not cancel the other tab as the first one stops.
+      if (!event.repeat) cancelCurrentOperation();
     } else if (
       (event.metaKey || event.ctrlKey) &&
       event.shiftKey &&
@@ -1173,6 +1182,7 @@
                   {isCurrentSession}
                   object={browseTarget}
                   commandContext={availabilityContext}
+                  onCancelBeforeRead={() => showStatus("Browse cancelled before reading rows.")}
                   {onStatementExecuted}
                   onCellFocusChange={(active) => (browseCellActive = active)}
                   onCellContextMenu={onGridContextMenu}

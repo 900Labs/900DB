@@ -9,6 +9,7 @@ The browser is a bounded window into a database result, not a local copy of the 
 - Expand a tree branch to load its columns. If that fails, the other branches stay available. Collapse and expand the branch to retry, or press Right Arrow on the failed branch.
 - **Refresh metadata** reloads the object list and collapses branches on success. A failed refresh keeps the previous tree available. After switching objects, an older reply cannot replace the new page.
 - **Open object** (`Enter`) or Data → **Browse** opens a Browse tab for the selected table or view. Selecting a name in the tree does not by itself load rows.
+- If a Query preview is also pending, keep Browse visible and press `Mod+.` to request cancellation of the page load. Cancelling during column lookup prevents the read from starting. A running page can finish before the request arrives. To retry, choose Data → **Refresh page** once the session is idle.
 - A page holds up to 100 rows or an estimated 512 KiB. Wide rows can fill a page sooner. **Next** continues after the last row shown. **Previous** returns to the preceding page. If a single row exceeds the page budget, use Query to select fewer columns.
 - Each successful page starts at the top left of the grid. When history is available, the app records its generated `SELECT` in [Activity](activity-history.md). No automatic `COUNT(*)` runs. The total is unknown.
 - Generated filters bind a scalar equality value and quote identifiers through the engine adapter. Sort direction is an enum (`asc` / `desc`), not free text.

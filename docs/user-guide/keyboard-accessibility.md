@@ -16,7 +16,7 @@
 | `F6` / `Shift+F6` | Cycle major regions. | Today |
 | `F10` | Focus the File menu. | Today |
 | `Mod+Enter` | Run the current statement. | Today |
-| `Mod+.` | Request cancellation. | Today |
+| `Mod+.` | Request cancellation in the visible tab, or in the other tab if only that tab is busy. Holding the shortcut does not repeat the command. | Today |
 | `Mod+F` | Find in the current editor/result. | Planned |
 | `Mod+Shift+E` | Export query SQL (disabled on Browse). | Today |
 | `Shift+F10` | Open the context menu for the focused target. | Today |
