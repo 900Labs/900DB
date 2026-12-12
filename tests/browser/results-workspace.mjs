@@ -522,6 +522,59 @@ test("scroll bursts render the final position and keyboard paging retains focus"
   }
 });
 
+test("Ctrl+Home reaches the first cell after tabbing back into each scrolled grid", async (t) => {
+  const page = await connectedPage(t);
+  await openGrid(page, "Query");
+  await page.getByRole("grid", { name: "Query results, 240 rows" }).waitFor();
+  await openGrid(page, "Browse");
+  await populateActivity(page);
+
+  const enterGrid = async (name) => {
+    const selectedTab = page.getByRole("tab", { selected: true });
+    await selectedTab.press(name === "Query" ? "Home" : "End");
+    const tab = page.getByRole("tab", { name });
+    assert.ok(await tab.evaluate((el) => el === document.activeElement));
+
+    const pane = page.getByRole("tabpanel", { name });
+    const focusedStop = pane.locator('[role="grid"] [tabindex="0"]:focus');
+    for (let i = 0; i < 10 && (await focusedStop.count()) === 0; i++) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await focusedStop.count(), 1, `Tab enters the ${name} grid`);
+    return pane;
+  };
+
+  const assertFocusedCell = async (pane, value) => {
+    await settle(page);
+    const cell = pane.locator('[role="gridcell"]:focus');
+    assert.equal(await cell.count(), 1, "focus is on a data cell in the active pane");
+    assert.equal(await cell.textContent(), value);
+    assert.ok(
+      await cell.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === el;
+      }),
+      "the focused cell is visible",
+    );
+  };
+
+  const workspaces = [
+    ["Query", "239,89"],
+    ["Browse", "99,89"],
+  ];
+  for (const [name, last] of workspaces) {
+    const pane = await enterGrid(name);
+    await page.keyboard.press("Control+End");
+    await assertFocusedCell(pane, last);
+  }
+  for (const [name, last] of workspaces) {
+    const pane = await enterGrid(name);
+    await assertFocusedCell(pane, last);
+    await page.keyboard.press("Control+Home");
+    await assertFocusedCell(pane, "x".repeat(159) + "😀…");
+  }
+});
+
 async function menu(page, name) {
   await page.getByRole("menubar").getByRole("menuitem", { name, exact: true }).click();
   return page.getByRole("menu");

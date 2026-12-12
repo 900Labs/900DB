@@ -180,14 +180,18 @@
       // Scroll just enough to expose the cell below the sticky header.
       const top = clampedRow * ROW_HEIGHT_PX;
       const left = clampedCol * COL_WIDTH_PX;
-      scroller.scrollTo({
-        top:
-          clampedRow < 0
-            ? scroller.scrollTop
-            : Math.min(top, Math.max(scroller.scrollTop, top + 2 * ROW_HEIGHT_PX - viewportHeight)),
-        left: Math.min(left, Math.max(scroller.scrollLeft, left + COL_WIDTH_PX - viewportWidth)),
-      });
-      // Update the virtual window before focusing a newly mounted cell.
+      const nextTop =
+        clampedRow < 0
+          ? scroller.scrollTop
+          : Math.min(top, Math.max(scroller.scrollTop, top + 2 * ROW_HEIGHT_PX - viewportHeight));
+      const nextLeft = Math.min(
+        left,
+        Math.max(scroller.scrollLeft, left + COL_WIDTH_PX - viewportWidth),
+      );
+      // After a hidden tab reopens, WKWebView can ignore scrollTo({ top: 0, left: 0 }).
+      // Set both offsets directly before measuring which cells to mount.
+      scroller.scrollTop = nextTop;
+      scroller.scrollLeft = nextLeft;
       syncScroll();
     }
     const cell = cellAt(clampedRow, clampedCol);

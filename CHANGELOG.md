@@ -6,6 +6,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Added
 
+- An optional macOS WebView page zoom test and a screen-reader checklist for the SQLite workspace.
 - A disposable SQLite inventory and a first-run guide covering source setup, paging, a read-only query and CSV export.
 - Initial product and architecture specification.
 - Public documentation, governance, support, privacy, and security scaffolds.
@@ -29,6 +30,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- Ctrl+Home now reaches the first data cell in Query and Browse on macOS after switching tabs with a scrolled result.
 - Keyboard focus recovers after opening or disconnecting a database. The Query tab reports completed reads and export outcomes to assistive technology.
 - Activity can scroll from the keyboard without hiding the workspace on small screens. At narrow widths the database navigator moves above the workspace.
 

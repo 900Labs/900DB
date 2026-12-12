@@ -30,6 +30,8 @@ Use Left and Right Arrow to move between menu titles. Press Down Arrow to open a
 
 Once Browse is open, focus the selected workspace tab and use Left or Right Arrow, Home, or End to switch tabs. In a grid, click a cell or use the arrow keys to choose the value for copy and inspection. Scrolling the active cell out of the grid moves the tab stop to a visible header. Press Down Arrow to enter the visible rows again.
 
+With focus in a populated grid, press **Ctrl+End** to reach the last data cell or **Ctrl+Home** to return to the first. On macOS you can also use **Command+End** and **Command+Home**. These shortcuts move within the current page or query result. After switching tabs, press Tab through the controls to re-enter the grid before using the shortcuts.
+
 `Mod+T` and `Mod+W` stay inert while the command palette, the statement review dialog, the draft-discard confirmation, Settings, or Inspect value is open.
 
 In a connected workspace, pressing F6 from navigation moves focus to **Disconnect**, the first focusable control in the main region. The **Skip to main content** link focuses the main region itself. The main region and the SQL editor each show a 2px outline when focused from the keyboard.

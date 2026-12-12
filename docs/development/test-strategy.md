@@ -22,6 +22,18 @@ With Activity open, tests exercise forced colors and reduced motion at 512 × 35
 
 After `make docs`, run `node --test tests/browser/offline-help.mjs` to open each generated help page in Chromium and follow a local search result. This check serves files from the built site, blocks external requests and reports script errors.
 
+## macOS WebView page zoom
+
+On macOS with a graphical session and the Swift toolchain, run this optional test from the project root.
+
+```sh
+npm run build && xcrun swift tests/webkit/zoom.swift
+```
+
+The test opens a temporary background panel and loads the built renderer into a nonpersistent WKWebView with synthetic command replies. It sets WebKit page zoom to 100%, 200%, 400% and back to 100% in a 1024 × 700 view. Each step checks the CSS viewport, populated Activity panel, workspace tabs, available panel space and horizontal overflow. In Query and Browse it sends synthetic key events and checks focus and hit testing at the last and first cells of a 100-row, 90-column result.
+
+Expect four PASS lines and a successful exit. A failure or timeout needs investigation. At each scale the test leaves both grids at their last cell, switches tabs, checks the retained tab stop, and sends Ctrl+Home. It requires the first data cell in each grid to receive focus and be visible. Repeat the sequence with real keyboard input in the desktop app. This test does not exercise Tauri shortcuts, real keyboard input or screen-reader speech. Follow the [native accessibility checks](accessibility.md#native-workspace-checks) on each target.
+
 ## Canonical workflow fixture
 
 For each supported engine/version, prove:
