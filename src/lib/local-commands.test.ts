@@ -58,7 +58,7 @@ vi.mock("./ipc", () => ipc);
 vi.mock("./copy", () => clipboard);
 
 import App from "../App.svelte";
-import type { ObjectInfo, SessionInfo, StatementReview } from "./ipc";
+import type { BrowsePage, ExportOutcome, MutationOutcome, ObjectInfo, SessionInfo, StatementReview } from "./ipc";
 import type { DbValue as DbValueType } from "./dbvalue";
 
 interface ResponseLike {
@@ -131,10 +131,10 @@ function mountApp(): HTMLElement {
   return root;
 }
 
-async function connect(): Promise<void> {
+async function connect(session = RO_SESSION): Promise<void> {
   mountApp();
   ipc.connectSqlite.mockImplementation(() =>
-    Promise.resolve({ status: "connected", session: RO_SESSION }),
+    Promise.resolve({ status: "connected", session }),
   );
   ipc.discover.mockImplementation(() =>
     Promise.resolve({ objects: SYNTHETIC_OBJECTS, truncated: false }),
@@ -301,6 +301,81 @@ describe("query workspace commands", () => {
     expect(ipc.cancelOperation).not.toHaveBeenCalled();
   });
 
+  it("keeps distinct Browse, export and write Cancel targets across Clear and Blank query", async () => {
+    await connect({ ...RO_SESSION, read_only: false });
+    await runQuery();
+    let finishPage!: (page: BrowsePage) => void;
+    let finishExport!: (outcome: ExportOutcome) => void;
+    let finishWrite!: (outcome: MutationOutcome) => void;
+    let rejectOldCancel!: (reason: Error) => void;
+    ipc.browsePage.mockReturnValueOnce(new Promise((resolve) => { finishPage = resolve; }));
+    ipc.exportQuery.mockReturnValueOnce(new Promise((resolve) => { finishExport = resolve; }));
+    ipc.executeMutation.mockReturnValueOnce(new Promise((resolve) => { finishWrite = resolve; }));
+    ipc.cancelOperation
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectOldCancel = reject; }))
+      .mockResolvedValueOnce(undefined);
+
+    const item = document.querySelector<HTMLElement>("[role='treeitem']")!;
+    key(item, "Enter");
+    await settle();
+    const browseId = ipc.browsePage.mock.calls[0][7];
+    expect(Number.isSafeInteger(browseId)).toBe(true);
+    expect(browseId).toBeGreaterThan(0);
+    key(item, ".", { metaKey: true });
+    finishPage({
+      object_name: "synthetic_events", columns: ["id"], rows: [], page: 0,
+      page_size: 100, truncated: false, paging: "unstable", total_known: false,
+    });
+    await settle();
+
+    click(document.querySelector<HTMLElement>("#query-tab")!);
+    await flush();
+    const exportButton = Array.from(document.querySelectorAll<HTMLButtonElement>(".query-panel button"))
+      .find((button) => button.textContent === "Export query SQL")!;
+    click(exportButton);
+    await invokeFromMenu("Query", "Clear result");
+    expect(document.querySelector(".query-panel [role='gridcell']")).toBeNull();
+    key(textarea(), ".", { metaKey: true });
+    const exportId = ipc.exportQuery.mock.calls[0][3];
+    expect(exportId).toBe(browseId + 1);
+    finishExport({ status: "cancelled" });
+    await settle();
+
+    const sql = "DELETE FROM synthetic_events WHERE id = 7";
+    textarea().value = sql;
+    textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    ipc.reviewStatement.mockResolvedValueOnce(WRITE_REVIEW);
+    key(textarea(), "Enter", { metaKey: true });
+    await settle();
+    click(Array.from(document.querySelectorAll<HTMLButtonElement>(".query-panel [role='dialog'] button"))
+      .find((button) => button.textContent === "Confirm")!);
+    await settle();
+    key(textarea(), "t", { metaKey: true });
+    await flush();
+    click(Array.from(discardDialog()!.querySelectorAll("button")).find((button) => button.textContent === "Discard")!);
+    await settle();
+    expect(textarea().value).toBe("");
+    key(textarea(), ".", { metaKey: true });
+    const mutationId = ipc.executeMutation.mock.calls[0][5];
+    expect(mutationId).toBe(exportId + 1);
+    expect(ipc.executeMutation).toHaveBeenCalledExactlyOnceWith(
+      RO_SESSION.session_id, sql, sql, null, WRITE_REVIEW.review_id, mutationId,
+    );
+    expect(ipc.cancelOperation.mock.calls).toEqual([
+      [RO_SESSION.session_id, { requestId: browseId }],
+      [RO_SESSION.session_id, { requestId: exportId }],
+      [RO_SESSION.session_id, { requestId: mutationId }],
+    ]);
+    rejectOldCancel(new Error("obsolete export cancellation failure"));
+    await settle();
+    expect(document.querySelector(".query-panel [role='alert']")).toBeNull();
+    finishWrite({ rows_affected: 0 });
+    await settle();
+    expect(ipc.exportQuery).toHaveBeenCalledTimes(1);
+    expect(ipc.browsePage).toHaveBeenCalledTimes(1);
+  });
+
   it("announces the final query result while Browse has focus", async () => {
     await connect();
     const announcement = queryAnnouncement();
@@ -400,7 +475,9 @@ describe("query workspace commands", () => {
     );
     await runQuery();
     key(document.body, ".", { metaKey: true });
-    expect(ipc.cancelOperation).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, ipc.startQuery.mock.calls[0][2]);
+    expect(ipc.cancelOperation).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, {
+      previewId: ipc.startQuery.mock.calls[0][2],
+    });
     await settle();
     expect(document.querySelector(".query-panel [role='alert']")?.textContent).toBe(
       "current cancel failure",

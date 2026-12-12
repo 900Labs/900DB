@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import type { ObjectInfo } from "../lib/ipc";
   import { browsePage, cancelOperation, describeObject } from "../lib/ipc";
+  import { allocateRequestId } from "../lib/operation-request";
   import type { DbValue } from "../lib/dbvalue";
   import type { FocusedCell } from "../lib/results-grid";
   import ResultsGrid from "./ResultsGrid.svelte";
@@ -53,7 +54,8 @@
   let sortSelect = $state<HTMLSelectElement | null>(null);
   let grid: ResultsGrid | null = $state(null);
   let generation = 0;
-  let describing = false;
+  let requestId: number | null = null;
+  let cancelAttempt: symbol | null = null;
 
   let canLoadPage = $derived(availability("data.refresh_page", commandContext).enabled);
   let canLoadPrevious = $derived(availability("data.previous_page", commandContext).enabled);
@@ -68,8 +70,9 @@
   }
 
   export async function cancel(): Promise<void> {
-    if (!loading || sessionClosing || !isCurrentSession(sessionId)) return;
-    if (describing) {
+    const sid = sessionId;
+    if (!loading || sessionClosing || !isCurrentSession(sid)) return;
+    if (requestId === null) {
       // The metadata lookup has no interactive operation to interrupt.
       // Invalidate its reply so it cannot start a page read afterward.
       generation++;
@@ -77,11 +80,16 @@
       onCancelBeforeRead?.();
       return;
     }
-    const request = generation;
+    const target = requestId;
+    const attempt = Symbol();
+    cancelAttempt = attempt;
     try {
-      await cancelOperation(sessionId);
+      await cancelOperation(sid, { requestId: target });
     } catch (e) {
-      if (request === generation && loading && !sessionClosing) error = toMessage(e);
+      if (
+        cancelAttempt === attempt && requestId === target && loading &&
+        !sessionClosing && isCurrentSession(sid)
+      ) error = toMessage(e);
     }
   }
 
@@ -109,6 +117,7 @@
     untrack(() => void load(sid, target, 0));
     return () => {
       generation++;
+      requestId = null;
     };
   });
 
@@ -118,6 +127,7 @@
       // requests must stay invalidated even after the controls re-enable.
       generation++;
       loading = false;
+      requestId = null;
     }
   });
 
@@ -151,9 +161,9 @@
     loading = true;
     error = null;
     columnError = null;
-    describing = columns.length === 0;
+    requestId = null;
     try {
-      if (describing) {
+      if (columns.length === 0) {
         try {
           const detailed = await describeObject(sid, name);
           if (!ownsReply()) return;
@@ -165,8 +175,8 @@
           columnError = toMessage(e);
         }
       }
-      describing = false;
-      const result = await browsePage(sid, name, filter, value, sort, direction, nextPage);
+      requestId = allocateRequestId();
+      const result = await browsePage(sid, name, filter, value, sort, direction, nextPage, requestId);
       if (!ownsReply()) return;
       if (!Array.isArray(result.rows) || !Array.isArray(result.columns) ||
           result.columns.some((column) => typeof column !== "string")) {
@@ -187,7 +197,10 @@
       resultColumns = [];
       hasPage = false;
     } finally {
-      if (ownsReply()) loading = false;
+      if (ownsReply()) {
+        requestId = null;
+        loading = false;
+      }
     }
   }
 

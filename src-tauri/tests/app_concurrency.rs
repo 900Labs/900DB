@@ -1,13 +1,15 @@
 //! Deterministic concurrency checks against the desktop core and real SQLite.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use db900db_connectors::DbValue;
 use db900db_core::{OperationId, OperationLane, OperationState, SessionMode, SessionState};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, MAIN_DB};
@@ -15,7 +17,7 @@ use rusqlite::{Connection, MAIN_DB};
 #[allow(dead_code)]
 #[path = "../src/app.rs"]
 mod app;
-use app::{Db900App, ExportFormat};
+use app::{BrowsePageRequest, Db900App, ExportFormat, ExportOutcome};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const LONG_QUERY: &str = "SELECT sum(a.id * b.id) FROM items a, items b";
@@ -108,6 +110,496 @@ fn assert_mode(app: &Db900App, session: &str, expected: SessionMode) {
             expected == SessionMode::ReadOnly,
         );
     });
+}
+
+fn browse_items(page: u64) -> BrowsePageRequest {
+    BrowsePageRequest {
+        object_name: "items".into(),
+        filter_column: None,
+        filter_value: None,
+        sort_column: Some("id".into()),
+        sort_direction: Some("asc".into()),
+        page,
+    }
+}
+
+fn assert_item_ids(rows: &[Vec<DbValue>], expected: std::ops::RangeInclusive<u32>) {
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [DbValue::Integer { digits, .. }] => digits.parse::<u32>().unwrap(),
+            _ => panic!("expected an item id, got {row:?}"),
+        })
+        .collect();
+    assert_eq!(ids, expected.collect::<Vec<_>>());
+}
+
+fn output_entries(dir: &Path) -> Vec<String> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
+fn assert_csv_export(result: ExportOutcome, expected: std::ops::RangeInclusive<u32>, file: &Path) {
+    let ExportOutcome::Completed { summary } = result else {
+        panic!("expected a completed export");
+    };
+    let rows = u64::try_from(expected.clone().count()).unwrap();
+    let content: String = expected.map(|id| format!("{id}\r\n")).collect();
+    assert_eq!(fs::read(file).unwrap(), content.as_bytes());
+    assert_eq!(summary.rows_written, rows);
+    assert_eq!(summary.bytes_written, content.len() as u64);
+    assert!(!summary.truncated);
+}
+
+#[test]
+fn request_ids_are_session_scoped_and_never_reused_after_refusal() {
+    let (_dir, path) = fixture();
+    let app = Db900App::with_hooks(
+        Arc::new(|_| panic!("stale or invalid export reached the picker")),
+        Arc::new(|_| true),
+    );
+    let connect = || {
+        app.connect_sqlite(path.to_str().unwrap())
+            .unwrap()
+            .session_id
+    };
+    let session = connect();
+    let other = connect();
+    for invalid in [0, 1 << 53, u64::MAX] {
+        assert!(app.cancel_request(&session, invalid).is_err());
+        assert!(app
+            .browse_page_for_request(&session, browse_items(0), invalid)
+            .is_err());
+    }
+    // A refused export still consumes its ID, including across command kinds.
+    assert!(app
+        .export_query_for_request(&session, INSERT, ExportFormat::Csv, 2)
+        .is_err());
+    for stale in [1, 2] {
+        assert!(app
+            .browse_page_for_request(&session, browse_items(0), stale)
+            .is_err());
+    }
+    assert!(app
+        .export_query_for_request(&session, "SELECT 1", ExportFormat::Csv, 2)
+        .is_err());
+
+    let other_page = app
+        .browse_page_for_request(&other, browse_items(0), 3)
+        .unwrap();
+    assert_item_ids(&other_page.rows, 1..=100);
+    install_sqlite_pause(&app, &session, 250);
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            with_pause(pause, || {
+                app.browse_page_for_request(&session, browse_items(1), 3)
+            })
+        });
+        entered.recv_timeout(DEADLINE).expect("page entered SQLite");
+        let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+        app.cancel_request(&other, 3).unwrap();
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Running)
+        );
+        app.cancel_request(&session, 3).unwrap();
+        release.send(()).unwrap();
+        let error = read.join().unwrap().unwrap_err().to_string();
+        assert!(error.ends_with("[sqlite.interrupt]"), "{error}");
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Canceled)
+        );
+    });
+    let retry = app
+        .browse_page_for_request(&session, browse_items(1), 4)
+        .unwrap();
+    assert_item_ids(&retry.rows, 101..=200);
+}
+
+#[test]
+fn delayed_browse_cancel_cannot_interrupt_a_new_page_or_query_preview() {
+    let (_dir, path) = fixture();
+    let app = Db900App::new();
+    let session = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let original = fs::read(&path).unwrap();
+    let first = app
+        .browse_page_for_request(&session, browse_items(0), 1)
+        .unwrap();
+    assert_item_ids(&first.rows, 1..=100);
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Completed)
+    );
+
+    install_sqlite_pause(&app, &session, 250);
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let next = scope.spawn(|| {
+            with_pause(pause, || {
+                app.browse_page_for_request(&session, browse_items(1), 2)
+            })
+        });
+        entered
+            .recv_timeout(DEADLINE)
+            .expect("next page entered SQLite");
+        let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+        app.cancel_request(&session, 1).unwrap();
+        app.cancel_matching(&session, Some(2)).unwrap();
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Running)
+        );
+        release.send(()).unwrap();
+        let page = next.join().unwrap().unwrap();
+        assert_item_ids(&page.rows, 101..=200);
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Completed)
+        );
+    });
+
+    app.review_statement_with_preview(&session, LONG_QUERY, Some(2))
+        .unwrap();
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let preview =
+            scope.spawn(|| with_pause(pause, || app.start_preview(&session, LONG_QUERY, Some(2))));
+        entered
+            .recv_timeout(DEADLINE)
+            .expect("preview entered SQLite");
+        let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+        app.cancel_request(&session, 2).unwrap();
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Running)
+        );
+        app.cancel_matching(&session, Some(2)).unwrap();
+        release.send(()).unwrap();
+        let error = preview.join().unwrap().unwrap_err().to_string();
+        assert!(error.ends_with("[sqlite.interrupt]"), "{error}");
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Canceled)
+        );
+    });
+
+    let last = app
+        .browse_page_for_request(&session, browse_items(2), 3)
+        .unwrap();
+    assert_item_ids(&last.rows, 201..=300);
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn csv_export_only_stops_for_matching_cancel_and_preserves_output() {
+    let (dir, path) = fixture();
+    let output = dir.path().join("exports");
+    fs::create_dir(&output).unwrap();
+    let target = output.join("result.csv");
+    let sibling = output.join("unrelated.csv");
+    fs::write(&sibling, b"unrelated\r\n").unwrap();
+    let chosen = target.clone();
+    let app = Db900App::with_hooks(Arc::new(move |_| Some(chosen.clone())), Arc::new(|_| true));
+    let session = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let original = fs::read(&path).unwrap();
+    let first = app
+        .export_query_for_request(
+            &session,
+            "SELECT id FROM items WHERE id = 1",
+            ExportFormat::Csv,
+            1,
+        )
+        .unwrap();
+    assert_csv_export(first, 1..=1, &target);
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Completed)
+    );
+    let before = output_entries(&output);
+    assert_eq!(before, ["result.csv", "unrelated.csv"]);
+    let page = app
+        .browse_page_for_request(&session, browse_items(0), 2)
+        .unwrap();
+    assert_item_ids(&page.rows, 1..=100);
+
+    let sql = "SELECT id FROM items WHERE id > 1 ORDER BY id";
+    install_sqlite_pause(&app, &session, 250);
+    for (request_id, matching) in [(3, true), (4, false)] {
+        let (pause, entered, release) = pause_gate();
+        thread::scope(|scope| {
+            let next = scope.spawn(|| {
+                with_pause(pause, || {
+                    app.export_query_for_request(&session, sql, ExportFormat::Csv, request_id)
+                })
+            });
+            entered
+                .recv_timeout(DEADLINE)
+                .expect("new export entered SQLite");
+            let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+            let during = output_entries(&output);
+            assert_eq!(during.len(), before.len() + 1);
+            assert!(before.iter().all(|name| during.contains(name)));
+            assert_eq!(fs::read(&target).unwrap(), b"1\r\n");
+            assert_eq!(fs::read(&sibling).unwrap(), b"unrelated\r\n");
+
+            if matching {
+                app.cancel_request(&session, request_id).unwrap();
+                assert_eq!(
+                    app.test_operation_state(operation),
+                    Some(OperationState::CancelRequested)
+                );
+            } else {
+                app.cancel_request(&session, 1).unwrap(); // Earlier export.
+                app.cancel_request(&session, 2).unwrap(); // Earlier Browse.
+                app.cancel_request(&session, 3).unwrap(); // Earlier matching cancellation.
+                assert_eq!(
+                    app.test_operation_state(operation),
+                    Some(OperationState::Running)
+                );
+            }
+            release.send(()).unwrap();
+
+            let result = next.join().unwrap();
+            if matching {
+                let error = result.unwrap_err().to_string();
+                assert!(error.ends_with("[sqlite.interrupt]"), "{error}");
+                assert_eq!(
+                    app.test_operation_state(operation),
+                    Some(OperationState::Canceled)
+                );
+                assert_eq!(fs::read(&target).unwrap(), b"1\r\n");
+            } else {
+                assert_csv_export(result.unwrap(), 2..=1024, &target);
+                assert_eq!(
+                    app.test_operation_state(operation),
+                    Some(OperationState::Completed)
+                );
+            }
+        });
+        assert_eq!(output_entries(&output), before);
+        assert_eq!(fs::read(&sibling).unwrap(), b"unrelated\r\n");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn matching_cancel_during_save_prevents_output_even_if_a_path_is_chosen() {
+    let (dir, path) = fixture();
+    let output = dir.path().join("exports");
+    fs::create_dir(&output).unwrap();
+    let target = output.join("result.csv");
+    let sibling = output.join("unrelated.csv");
+    fs::write(&target, b"prior\r\n").unwrap();
+    fs::write(&sibling, b"unrelated\r\n").unwrap();
+    let chosen = target.clone();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&prompts);
+    let app = Db900App::with_hooks(
+        Arc::new(move |_| {
+            pause_here();
+            let call = calls.fetch_add(1, Ordering::Relaxed);
+            (call != 1).then(|| chosen.clone())
+        }),
+        Arc::new(|_| true),
+    );
+    let session = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let original_db = fs::read(&path).unwrap();
+    let original_output = output_entries(&output);
+    assert_eq!(original_output, ["result.csv", "unrelated.csv"]);
+    let sql = "SELECT id FROM items WHERE id BETWEEN 2 AND 3 ORDER BY id";
+    let assert_preserved = || {
+        assert_eq!(output_entries(&output), original_output);
+        assert_eq!(fs::read(&target).unwrap(), b"prior\r\n");
+        assert_eq!(fs::read(&sibling).unwrap(), b"unrelated\r\n");
+        assert_eq!(fs::read(&path).unwrap(), original_db);
+    };
+
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let export = scope.spawn(|| {
+            with_pause(pause, || {
+                app.export_query_for_request(&session, sql, ExportFormat::Csv, 1)
+            })
+        });
+        entered.recv_timeout(DEADLINE).expect("save picker opened");
+        let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+        assert_preserved();
+        app.cancel_request(&session, 1).unwrap();
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::CancelRequested)
+        );
+        assert_preserved();
+        release.send(()).unwrap();
+        let error = export.join().unwrap().unwrap_err().to_string();
+        assert!(error.contains("cancelled"), "{error}");
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Canceled)
+        );
+    });
+    assert_preserved();
+
+    let dismissed = app
+        .export_query_for_request(&session, sql, ExportFormat::Csv, 2)
+        .unwrap();
+    assert!(matches!(dismissed, ExportOutcome::Cancelled));
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Canceled)
+    );
+    assert_preserved();
+
+    let completed = app
+        .export_query_for_request(&session, sql, ExportFormat::Csv, 3)
+        .unwrap();
+    assert_csv_export(completed, 2..=3, &target);
+    assert_eq!(prompts.load(Ordering::Relaxed), 3);
+    assert_eq!(output_entries(&output), original_output);
+    assert_eq!(fs::read(&sibling).unwrap(), b"unrelated\r\n");
+    assert_eq!(fs::read(&path).unwrap(), original_db);
+}
+
+#[test]
+fn reviewed_write_only_stops_for_matching_cancel_and_preserves_disk_and_history() {
+    let (dir, path) = fixture();
+    let app = Db900App::with_hooks_and_meta_dir(
+        Arc::new(|_| None),
+        Arc::new(|_| true),
+        &dir.path().join("metadata"),
+    );
+    let session = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    app.request_change_session(&session).unwrap();
+    let prior_review = app
+        .review_statement(&session, INSERT)
+        .unwrap()
+        .review_id
+        .unwrap();
+    let prior = app
+        .execute_mutation_for_request(&session, INSERT, INSERT, None, &prior_review, 1)
+        .unwrap();
+    assert_eq!(prior.rows_affected, 1);
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Completed)
+    );
+    let before = fs::read(&path).unwrap();
+
+    app.inspect_test_connection(&session, |connection, _| {
+        connection
+            .authorizer(Some(|context: AuthContext<'_>| {
+                if matches!(
+                    context.action,
+                    AuthAction::Insert {
+                        table_name: "items"
+                    }
+                ) {
+                    pause_here();
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+    });
+    let sql = "INSERT INTO items VALUES (1026)";
+    let review = app
+        .review_statement(&session, sql)
+        .unwrap()
+        .review_id
+        .unwrap();
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let next = scope.spawn(|| {
+            with_pause(pause, || {
+                app.execute_mutation_for_request(&session, sql, sql, None, &review, 2)
+            })
+        });
+        entered
+            .recv_timeout(DEADLINE)
+            .expect("SQLite began preparing the new write");
+        let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+        app.cancel_request(&session, 2).unwrap();
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::CancelRequested)
+        );
+        release.send(()).unwrap();
+        let error = next.join().unwrap().unwrap_err().to_string();
+        assert!(error.ends_with("[sqlite.cancelled_before_step]"), "{error}");
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Canceled)
+        );
+    });
+
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let history = app.list_history(10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].sql, INSERT);
+    assert_eq!(history[0].outcome, "succeeded");
+    assert!(app
+        .execute_mutation_for_request(&session, sql, sql, None, &review, 3)
+        .is_err());
+    let fresh = app
+        .review_statement(&session, sql)
+        .unwrap()
+        .review_id
+        .unwrap();
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let next = scope.spawn(|| {
+            with_pause(pause, || {
+                app.execute_mutation_for_request(&session, sql, sql, None, &fresh, 4)
+            })
+        });
+        entered
+            .recv_timeout(DEADLINE)
+            .expect("SQLite began preparing the new write");
+        let operation = wait_for_lane(&app, &session, OperationLane::Interactive);
+        app.cancel_request(&session, 1).unwrap();
+        app.cancel_request(&session, 2).unwrap();
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Running)
+        );
+        release.send(()).unwrap();
+        assert_eq!(next.join().unwrap().unwrap().rows_affected, 1);
+        assert_eq!(
+            app.test_operation_state(operation),
+            Some(OperationState::Completed)
+        );
+    });
+    let stored = Connection::open(&path).unwrap();
+    let ids: String = stored
+        .query_row(
+            "SELECT group_concat(id) FROM (SELECT id FROM items WHERE id >= 1025 ORDER BY id)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ids, "1025,1026");
+    let history = app.list_history(10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].sql, sql);
+    assert_eq!(history[0].outcome, "succeeded");
+    assert_eq!(history[1].sql, INSERT);
 }
 
 #[test]

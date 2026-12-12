@@ -34,6 +34,12 @@ The test opens a temporary background panel and loads the built renderer into a 
 
 Expect four PASS lines and a successful exit. A failure or timeout needs investigation. At each scale the test leaves both grids at their last cell, switches tabs, checks the retained tab stop, and sends Ctrl+Home. It requires the first data cell in each grid to receive focus and be visible. Repeat the sequence with real keyboard input in the desktop app. This test does not exercise Tauri shortcuts, real keyboard input or screen-reader speech. Follow the [native accessibility checks](accessibility.md#native-workspace-checks) on each target.
 
+## SQLite cancellation across operations
+
+Run `cargo test --locked -p db900db-desktop --test app_concurrency` with the file-backed SQLite fixtures. The tests pause the next operation on the same connection and deliver a delayed Cancel for its predecessor. Check the returned page IDs, exact CSV bytes, existing destination and sibling files, inserted rows, Activity and supervisor outcomes. Repeat with the matching ID to establish that interruption still works. The suite also covers the save dialog, duplicate IDs, equal IDs on separate sessions and collisions with Query preview IDs.
+
+The Chromium workspace tests check the session and ID on each request, including retries and delayed errors. The native tests control delivery timing. Neither suite guarantees that a synchronous desktop handler will receive Cancel before it finishes.
+
 ## SQLite Query cancellation
 
 In the renderer tests, delay statement review, open a Browse object and delay its column lookup. Press `Mod+.` once with Browse visible. Release the replies and check that only the original Query starts. Repeat with both reads pending and switch tabs to check which request the menu, palette, toolbar and shortcut target. A held shortcut must not cancel the second operation after the first stops. Test actual SQLite interruption separately.

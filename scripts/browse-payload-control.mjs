@@ -24,10 +24,11 @@ const origin = "https://renderer.invalid";
 export const payloadControlDocument =
   "<!doctype html><html><head><title>Browse payload control</title></head><body></body></html>";
 
-// Executed in the page. Only the session ID survives a step. Each reply is
+// Only the session ID and request counter survive a step. Each reply is
 // decoded and consumed here, while the shared Node verifier checks every ID.
 export function installPayloadControl({ table, transport, pageSize, lastPage, deadlineMs }) {
   let sessionId;
+  let requestId = 0;
 
   async function invoke(cmd, args) {
     const reply = await window.invokeBenchmarkNative(cmd, args);
@@ -50,6 +51,7 @@ export function installPayloadControl({ table, transport, pageSize, lastPage, de
       if (action === "open") await invoke("describe_object", { sessionId, name: table });
       const { page, rows, truncated } = await invoke("browse_page", {
         sessionId,
+        requestId: ++requestId,
         request: {
           object_name: table,
           filter_column: null,

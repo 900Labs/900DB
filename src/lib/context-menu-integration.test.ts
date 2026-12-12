@@ -393,6 +393,7 @@ describe("context menu App wiring", () => {
       null,
       null,
       0,
+      expect.any(Number),
     );
     expect(document.querySelector("[role='tab'][aria-selected='true']")?.textContent).toContain(
       "Browse",

@@ -156,6 +156,7 @@ struct ObjectArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BrowseArgs {
     session_id: String,
+    request_id: u64,
     request: BrowsePageRequest,
 }
 
@@ -193,7 +194,7 @@ fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
                 app.describe_object(&args.session_id, &args.name)
             }),
             Ok(Request::BrowsePage(args)) => call(&mut output, || {
-                app.browse_page(&args.session_id, args.request)
+                app.browse_page_for_request(&args.session_id, args.request, args.request_id)
             }),
             Ok(Request::Disconnect(args)) => {
                 call(&mut output, || app.close_session(&args.session_id))

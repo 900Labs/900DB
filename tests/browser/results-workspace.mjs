@@ -305,7 +305,12 @@ async function overlapReads(t, queryCommand, browseCommand) {
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (["review_statement", "describe_object", "start_query", "browse_page",
         "next_batch", "cancel_operation"].includes(command)) {
-        window.readCalls.push([command, args.sessionId, args.previewId ?? null]);
+        const { sessionId, previewId, requestId } = args;
+        const identity = command === "browse_page" ? { sessionId, requestId }
+          : command === "describe_object" ? { sessionId }
+          : command === "cancel_operation" ? args
+          : { sessionId, previewId };
+        window.readCalls.push([command, identity]);
       }
       if ([queryCommand, browseCommand].includes(command) && !window.readReplies[command]) {
         await new Promise((resolve, reject) => {
@@ -331,7 +336,7 @@ async function overlapReads(t, queryCommand, browseCommand) {
   assert.equal(await browseTab.getAttribute("aria-selected"), "true");
   await page.getByText("Loading page…", { exact: true }).waitFor();
   const calls = () => page.evaluate(() => window.readCalls);
-  const [[, , previewId]] = await calls();
+  const [[, { previewId }]] = await calls();
   assert.ok(Number.isSafeInteger(previewId));
   return { page, browseTab, queryTab, calls, previewId };
 }
@@ -340,8 +345,8 @@ test("Cancel routing stops a visible Browse description and preserves Query revi
   const { page, browseTab, queryTab, calls, previewId } =
     await overlapReads(t, "review_statement", "describe_object");
   const expected = [
-    ["review_statement", "fixture", previewId],
-    ["describe_object", "fixture", null],
+    ["review_statement", { sessionId: "fixture", previewId }],
+    ["describe_object", { sessionId: "fixture" }],
   ];
   assert.deepEqual(await calls(), expected);
 
@@ -366,18 +371,22 @@ test("Cancel routing stops a visible Browse description and preserves Query revi
   await browseTab.click();
   await page.getByText("Refresh the page to load rows.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("grid").count(), 0);
-  assert.deepEqual(await calls(), [...expected, ["start_query", "fixture", previewId]]);
+  assert.deepEqual(await calls(), [...expected, ["start_query", { sessionId: "fixture", previewId }]]);
 });
 
 for (const visiblePane of ["Browse", "Query"]) {
   test("Cancel routing stops visible " + visiblePane + " before the other running read", async (t) => {
     const { page, browseTab, queryTab, calls, previewId } =
       await overlapReads(t, "start_query", "browse_page");
+    const [, { requestId }] = (await calls()).at(-1);
+    assert.ok(Number.isSafeInteger(requestId) && requestId > 0, "Browse must carry a request ID");
+    const pageTarget = { sessionId: "fixture", requestId };
+    const queryTarget = { sessionId: "fixture", previewId };
     const expected = [
-      ["review_statement", "fixture", previewId],
-      ["start_query", "fixture", previewId],
-      ["describe_object", "fixture", null],
-      ["browse_page", "fixture", null],
+      ["review_statement", queryTarget],
+      ["start_query", queryTarget],
+      ["describe_object", { sessionId: "fixture" }],
+      ["browse_page", pageTarget],
     ];
     assert.deepEqual(await calls(), expected);
 
@@ -390,7 +399,7 @@ for (const visiblePane of ["Browse", "Query"]) {
       await queryTab.click();
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
     }
-    expected.push(["cancel_operation", "fixture", browseFirst ? null : previewId]);
+    expected.push(["cancel_operation", browseFirst ? pageTarget : queryTarget]);
     assert.deepEqual(await calls(), expected, "one Cancel must target only the visible read");
 
     const finishCancelledRead = async (command) => {
@@ -406,7 +415,7 @@ for (const visiblePane of ["Browse", "Query"]) {
     // Stay on the same tab. This separate command now targets the only busy pane.
     if (browseFirst) await (await paletteCommand(page, "Cancel")).click();
     else await page.keyboard.press("Control+.");
-    expected.push(["cancel_operation", "fixture", browseFirst ? previewId : null]);
+    expected.push(["cancel_operation", browseFirst ? queryTarget : pageTarget]);
     assert.deepEqual(await calls(), expected);
 
     await finishCancelledRead(browseFirst ? "start_query" : "browse_page");
@@ -479,12 +488,19 @@ for (const timing of ["between pulls", "during a pull"]) {
   });
 }
 
-test("an older Browse page cannot replace the selected table", async (t) => {
+test("Scoped Cancel and older Browse replies cannot replace the selected table", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {
     const base = window.__TAURI_INTERNALS__.invoke;
+    window.browseIds = [];
+    window.browseCancels = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "cancel_operation") {
+        window.browseCancels.push(args);
+        return new Promise((_, reject) => { window.failOldCancel = reject; });
+      }
       if (cmd !== "browse_page") return base(cmd, args);
+      window.browseIds.push(args.requestId);
       const name = args.request.object_name;
       await new Promise((resolve) => {
         if (name === "items") window.releaseOldPage = resolve;
@@ -500,18 +516,30 @@ test("an older Browse page cannot replace the selected table", async (t) => {
   });
   await page.getByRole("treeitem").first().press("Enter");
   await page.waitForFunction(() => typeof window.releaseOldPage === "function");
+  await page.keyboard.press("Control+.");
+  await page.waitForFunction(() => typeof window.failOldCancel === "function");
   await page.getByRole("treeitem").first().press("ArrowDown");
   assert.equal(await page.locator('[role="treeitem"]:focus .objname').textContent(), "other_table");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => typeof window.releaseNewPage === "function");
-  await page.evaluate(() => window.releaseOldPage());
+  const [oldId, newId] = await page.evaluate(() => window.browseIds);
+  assert.ok(Number.isSafeInteger(oldId) && oldId > 0, "old page must carry a request ID");
+  assert.ok(Number.isSafeInteger(newId) && newId > oldId, "replacement page must carry a fresh ID");
+  await page.evaluate(() => {
+    window.releaseOldPage();
+    window.failOldCancel("Obsolete Browse Cancel error.");
+  });
   await settle(page);
+  assert.equal(await page.getByRole("alert").count(), 0);
   const run = (await menu(page, "Query")).getByRole("menuitem", { name: /^Run current/ });
   assert.equal(await run.getAttribute("aria-disabled"), "true");
   await page.evaluate(() => window.releaseNewPage());
   const cell = page.getByRole("gridcell", { name: "other_table", exact: true });
   await cell.waitFor();
   assert.equal(await run.getAttribute("aria-disabled"), "false");
+  assert.deepEqual(await page.evaluate(() => [window.browseIds, window.browseCancels]), [
+    [oldId, newId], [{ sessionId: "fixture", requestId: oldId }],
+  ]);
 });
 
 for (const timing of ["classification pending", "review visible"]) {
@@ -598,8 +626,11 @@ for (const timing of ["classification pending", "review visible"]) {
     await dialog.getByRole("button", { name: /Enable write mode/ }).click();
     await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
     await page.getByText("Statement applied — rows affected: 1.").waitFor();
-    assert.deepEqual(await page.evaluate(() => window.submittedWrites), [
-      { sessionId: "second", sql, confirmedSql: sql, typedWord: null, reviewId: "review-second" },
+    const submitted = await page.evaluate(() => window.submittedWrites);
+    const requestId = submitted[0]?.requestId;
+    assert.ok(Number.isSafeInteger(requestId) && requestId > 0);
+    assert.deepEqual(submitted, [
+      { sessionId: "second", sql, confirmedSql: sql, typedWord: null, reviewId: "review-second", requestId },
     ]);
   });
 }
@@ -764,6 +795,121 @@ test("restored-draft notice follows editing and export outcomes", async (t) => {
   await notice.waitFor();
   await page.locator("textarea.sql").fill("");
   await notice.waitFor({ state: "hidden" });
+});
+
+test("Scoped Cancel preserves Browse, export and reviewed write request identity", async (t) => {
+  const page = await connectedPage(t);
+  const readSql = "SELECT * FROM items";
+  const writeSql = "UPDATE items SET label = 'reviewed' WHERE id = 1";
+  await page.evaluate((writeSql) => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    let reviews = 0;
+    window.workflowCalls = [];
+    window.finishWorkflow = [];
+    window.failWorkflowCancel = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      switch (command) {
+        case "browse_page":
+          window.workflowCalls.push([command, args]);
+          break;
+        case "export_query":
+        case "execute_mutation":
+          window.workflowCalls.push([command, args]);
+          return new Promise((resolve) => { window.finishWorkflow.push(resolve); });
+        case "cancel_operation":
+          window.workflowCalls.push([command, args]);
+          return new Promise((_, reject) => { window.failWorkflowCancel.push(reject); });
+        case "request_change_session":
+          return { session_id: args.sessionId, engine: "sqlite", read_only: false };
+        case "review_statement":
+          if (args.sql === writeSql) {
+            return {
+              class: "data_write", primary_verb: "UPDATE", multi_statement: false,
+              destructive: false, review_id: "review-" + ++reviews,
+            };
+          }
+          break;
+      }
+      return base(command, args);
+    };
+  }, writeSql);
+
+  await page.getByRole("button", { name: "read-only", exact: true }).click();
+  await page.getByRole("button", { name: "read-write", exact: true }).waitFor();
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  await editor.fill(readSql);
+  await openGrid(page, "Query");
+  await page.getByRole("status").filter({ hasText: "Query complete. 240 rows returned." }).waitFor();
+  await openGrid(page, "Browse");
+  const calls = () => page.evaluate(() => window.workflowCalls);
+  const [[browseCommand, browseArgs]] = await calls();
+  assert.equal(browseCommand, "browse_page");
+  assert.equal(browseArgs.sessionId, "fixture");
+  assert.equal(browseArgs.request.object_name, "items");
+  let previousId = browseArgs.requestId;
+  assert.ok(Number.isSafeInteger(previousId) && previousId > 0, "Browse must carry a request ID");
+  const expected = [[browseCommand, browseArgs]];
+  await page.getByRole("tab", { name: "Query", exact: true }).click();
+  const oldCell = page.getByRole("gridcell", { name: "1,1", exact: true });
+  await oldCell.waitFor();
+
+  const exportButton = page.getByRole("button", { name: "Export query SQL", exact: true });
+  const review = page.getByRole("dialog", { name: "Review native statement" });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+  const queryPane = page.getByRole("tabpanel", { name: "Query" });
+  let started = 0;
+  let cancelled = 0;
+  for (const command of ["export_query", "execute_mutation"]) {
+    for (const attempt of [1, 2]) {
+      const isExport = command === "export_query";
+      if (isExport) {
+        await editor.fill(readSql);
+        await exportButton.click();
+      } else {
+        await editor.fill(writeSql);
+        await run.click();
+        await review.waitFor();
+        await review.getByRole("button", { name: "Confirm", exact: true }).click();
+      }
+      await page.waitForFunction((count) => window.finishWorkflow.length === count, ++started);
+      const [, { requestId }] = (await calls()).at(-1);
+      assert.ok(Number.isSafeInteger(requestId) && requestId > previousId, command + " must carry a fresh ID");
+      previousId = requestId;
+      expected.push([command, isExport
+        ? { sessionId: "fixture", sql: readSql, format: "Csv", requestId }
+        : { sessionId: "fixture", sql: writeSql, confirmedSql: writeSql, typedWord: null,
+          reviewId: "review-" + attempt, requestId }]);
+      assert.deepEqual(await calls(), expected);
+
+      if (attempt === 1) {
+        await cancel.click();
+        await page.waitForFunction((count) => window.failWorkflowCancel.length === count, ++cancelled);
+        expected.push(["cancel_operation", { sessionId: "fixture", requestId }]);
+        assert.deepEqual(await calls(), expected);
+      } else {
+        await page.evaluate((index) => window.failWorkflowCancel[index]("Obsolete Cancel error."), cancelled - 1);
+        await settle(page);
+        assert.equal(await queryPane.getByRole("alert").count(), 0);
+        assert.ok(await cancel.isEnabled(), "the retry remains active after the old Cancel error");
+      }
+
+      // Cancel can lose to completion. The native outcome determines what the UI reports.
+      const outcome = isExport
+        ? { status: "completed", summary: { rows_written: attempt, bytes_written: 13 * attempt } }
+        : { rows_affected: attempt };
+      await page.evaluate(([i, outcome]) => window.finishWorkflow[i](outcome), [started - 1, outcome]);
+      await queryPane.getByText(isExport
+        ? (attempt === 1 ? "Exported 1 row (13 bytes)." : "Exported 2 rows (26 bytes).")
+        : "Statement applied — rows affected: " + attempt + ".", { exact: true }).waitFor();
+      assert.ok(await oldCell.isVisible(), "the existing Query result stays visible");
+      assert.ok(await run.isEnabled());
+      assert.equal(await queryPane.getByRole("alert").count(), 0);
+    }
+  }
+  await settle(page);
+  assert.deepEqual(await calls(), expected, "completed or cancelled work must never replay");
+  assert.equal(await page.evaluate(() => window.starts), 1, "the preview must never replay");
 });
 
 test("scroll bursts render the final position and keyboard paging retains focus", async (t) => {

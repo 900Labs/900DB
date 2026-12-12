@@ -14,6 +14,7 @@
   } from "../lib/ipc";
   import type { DbValue } from "../lib/dbvalue";
   import type { FocusedCell } from "../lib/results-grid";
+  import { allocateRequestId } from "../lib/operation-request";
   import { prefillSql, columnNames, pullPreview } from "../lib/query";
   import ResultsGrid from "./ResultsGrid.svelte";
 
@@ -81,11 +82,13 @@
   // so a delayed Cancel cannot terminate a replacement read.
   let previewSequence = 0;
   let previewRequest: { id: number; reviewing: boolean } | null = null;
+  let operationRequestId: number | null = null;
   let cancelRequest: symbol | null = null;
 
   function setLoading(active: boolean): void {
     // A delayed Cancel error belongs only to the operation it targeted.
     cancelRequest = null;
+    if (!active) operationRequestId = null;
     loading = active;
   }
   let error = $state<string | null>(null);
@@ -342,7 +345,10 @@
     clearOperationStatus();
     mutationMsg = null;
     try {
-      const outcome = await executeMutation(dialog.sessionId, dialog.sql, dialog.sql, typed, reviewId);
+      operationRequestId = allocateRequestId();
+      const outcome = await executeMutation(
+        dialog.sessionId, dialog.sql, dialog.sql, typed, reviewId, operationRequestId,
+      );
       if (!isCurrent(dialog.sessionId)) return;
       // rows_affected rendered honestly: the engine's changed-row count for
       // data writes; schema changes report 0 by native determinism, so the
@@ -379,7 +385,6 @@
   // A local clear/blank stops future pulls without sending a cancel command
   // that could interrupt a different operation on the same connection.
   export function invalidatePreview(): void {
-    cancelRequest = null;
     if (previewRequest === null) return;
     previewRequest = null;
     setLoading(false);
@@ -468,10 +473,14 @@
       onOperationStatus?.(sid, "Query cancelled before execution.");
       return;
     }
+    const target = previewRequest !== null
+      ? { previewId: previewRequest.id }
+      : operationRequestId !== null ? { requestId: operationRequestId } : null;
+    if (target === null) return;
     const request = Symbol();
     cancelRequest = request;
     try {
-      await cancelOperation(sid, previewRequest?.id);
+      await cancelOperation(sid, target);
       // Cancelling between pulls can record the terminal outcome even when
       // the renderer no longer owns the preview.
       if (isCurrent(sid) && !sessionClosing) onStatementExecuted?.();
@@ -490,7 +499,8 @@
       // The native side opens the OS save dialog itself and natively
       // classifies the SQL first; a user cancel is the distinct
       // "cancelled" outcome, never an error (SPRINT-024 H2/M5).
-      const outcome = await exportQuery(sid, sql, exportFormat);
+      operationRequestId = allocateRequestId();
+      const outcome = await exportQuery(sid, sql, exportFormat, operationRequestId);
       if (!isCurrent(sid)) return;
       if (outcome.status === "cancelled") {
         exportMsg = "Export cancelled.";

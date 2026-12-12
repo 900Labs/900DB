@@ -107,6 +107,7 @@ export function createVerifier(worker, fixture) {
   let active;
   let failure;
   let sessionId;
+  let lastRequestId = 0;
   let inFlight = false;
   let rowsChecked = 0;
 
@@ -121,6 +122,14 @@ export function createVerifier(worker, fixture) {
         cmd === "discover"
           ? { sessionId: active.replies[0]?.value.session?.session_id }
           : expected.args;
+      if (cmd === "browse_page") {
+        assert(
+          Number.isSafeInteger(args.requestId) && args.requestId > lastRequestId,
+          "Each Browse page needs a fresh request ID",
+        );
+        expectedArgs.requestId = args.requestId;
+        lastRequestId = args.requestId;
+      }
       assert.deepEqual(args, expectedArgs, `Unexpected arguments for ${cmd}`);
       inFlight = true;
       const reply = await worker.request(cmd, args);
@@ -140,6 +149,7 @@ export function createVerifier(worker, fixture) {
         assert.equal(value.session.engine, "sqlite");
         assert.equal(value.session.read_only, true);
         sessionId = value.session.session_id;
+        lastRequestId = 0;
         assert(typeof sessionId === "string" && sessionId.length > 0, "Missing session ID");
         break;
       case "discover":

@@ -382,6 +382,19 @@ pub enum ExportOutcome {
     Completed { summary: ExportSummary },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancellationTarget {
+    Legacy,
+    Preview(u64),
+    Request(u64),
+}
+
+impl CancellationTarget {
+    fn for_preview(preview_id: Option<u64>) -> Self {
+        preview_id.map_or(Self::Legacy, Self::Preview)
+    }
+}
+
 /// A supervised operation can be waiting for SQLite or native confirmation.
 /// Only the owner of the SQLite connection has an interrupt handle.
 #[derive(Clone)]
@@ -390,7 +403,7 @@ struct ActiveOperation {
     generation: Generation,
     lane: OperationLane,
     write_revision: Option<u64>,
-    preview_id: Option<u64>,
+    target: CancellationTarget,
     cancel: Arc<AtomicBool>,
 }
 
@@ -449,6 +462,10 @@ struct SessionActivity {
     interactive: Option<ActiveOperation>,
     metadata: Option<ActiveOperation>,
     synchronous_connection_accesses: usize,
+    /// One watermark shared by Browse, Export and mutations. Keep it even
+    /// after a request fails so its ID cannot be assigned to different work.
+    latest_request_id: u64,
+    request_cancelled_before_admission: bool,
     /// Published and cleared while holding the SQLite connection lock.
     sqlite_owner: Option<(OperationId, SqliteInterruptHandle)>,
     mode_revision: u64,
@@ -469,6 +486,22 @@ impl SessionActivity {
         self.connection
             .as_ref()
             .ok_or_else(|| AppError::new("unknown session".into()))
+    }
+
+    fn check_request(&self, target: CancellationTarget) -> Result<(), AppError> {
+        if let CancellationTarget::Request(id) = target {
+            if id != self.latest_request_id {
+                return Err(AppError::new(
+                    "operation request was superseded; try again".into(),
+                ));
+            }
+            if self.request_cancelled_before_admission {
+                return Err(AppError::cancelled(
+                    "operation cancelled before SQLite execution",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn lane(&mut self, lane: OperationLane) -> &mut Option<ActiveOperation> {
@@ -872,6 +905,8 @@ impl Db900App {
                         interactive: None,
                         metadata: None,
                         synchronous_connection_accesses: 0,
+                        latest_request_id: 0,
+                        request_cancelled_before_admission: false,
                         sqlite_owner: None,
                         mode_revision: 0,
                         preview: PreviewState::default(),
@@ -944,6 +979,7 @@ impl Db900App {
             &entry,
             OperationLane::Metadata,
             OperationKind::Read,
+            CancellationTarget::Legacy,
             |conn, _| {
                 let objects = SqliteAdapter
                     .discover(conn)
@@ -990,6 +1026,7 @@ impl Db900App {
             &entry,
             OperationLane::Metadata,
             OperationKind::Read,
+            CancellationTarget::Legacy,
             |conn, _| {
                 let obj = DatabaseObject {
                     name: name.clone(),
@@ -1306,11 +1343,22 @@ impl Db900App {
     /// One generated browse page of up to 100 rows. Identifiers are adapter-quoted;
     /// filter values are bound. Offset paging is labeled unstable. Never
     /// runs `COUNT(*)`.
-    pub fn browse_page(
+    pub fn browse_page_for_request(
         &self,
         session_id: &str,
         request: BrowsePageRequest,
+        request_id: u64,
     ) -> Result<BrowsePage, AppError> {
+        self.browse_page_with_target(session_id, request, CancellationTarget::Request(request_id))
+    }
+
+    fn browse_page_with_target(
+        &self,
+        session_id: &str,
+        request: BrowsePageRequest,
+        target: CancellationTarget,
+    ) -> Result<BrowsePage, AppError> {
+        let entry = self.begin_request(session_id, target)?;
         if request.object_name.is_empty() || request.object_name.len() > OBJECT_NAME_MAX {
             return Err(AppError::new(
                 "browse refused: object name is empty or exceeds the name ceiling".to_string(),
@@ -1329,7 +1377,6 @@ impl Db900App {
             }
         }
 
-        let entry = self.session_entry(session_id)?;
         let name = request.object_name;
         let filter_column = request.filter_column;
         let filter_value = request.filter_value;
@@ -1339,6 +1386,7 @@ impl Db900App {
             &entry,
             OperationLane::Interactive,
             OperationKind::Read,
+            target,
             |conn, active| {
                 let obj = DatabaseObject {
                     name: name.clone(),
@@ -1394,10 +1442,22 @@ impl Db900App {
         Ok(page_result)
     }
 
-    /// Legacy session cancellation can interrupt an untagged operation and
-    /// discard an untagged continuation, without attributing it to a Query.
-    pub fn cancel_operation(&self, session_id: &str) -> Result<(), AppError> {
-        self.cancel_matching(session_id, None)
+    /// Cancel only the named Browse, Export, or mutation request.
+    pub fn cancel_request(&self, session_id: &str, request_id: u64) -> Result<(), AppError> {
+        validate_request_id(request_id)?;
+        let entry = self.session_entry(session_id)?;
+        let mut state = entry.activity();
+        state.connection()?;
+        if let Some(active) = state
+            .interactive
+            .as_ref()
+            .filter(|active| active.target == CancellationTarget::Request(request_id))
+        {
+            self.cancel_registered(&entry, &state, active);
+        } else if request_id == state.latest_request_id {
+            state.request_cancelled_before_admission = true;
+        }
+        Ok(())
     }
 
     /// A preview can be executing, between pulls, or already superseded.
@@ -1414,17 +1474,9 @@ impl Db900App {
             if let Some(active) = state
                 .interactive
                 .as_ref()
-                .filter(|op| op.preview_id == preview_id)
+                .filter(|op| op.target == CancellationTarget::for_preview(preview_id))
             {
-                if !active.cancel.swap(true, Ordering::AcqRel) {
-                    let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
-                    let _ = supervisor.cancel(entry.session, active.operation, active.generation);
-                }
-                if let Some((owner, interrupt)) = &state.sqlite_owner {
-                    if *owner == active.operation {
-                        interrupt.interrupt();
-                    }
-                }
+                self.cancel_registered(&entry, &state, active);
                 return Ok(());
             }
             if let Some(review) = state.preview.matching_review(preview_id) {
@@ -1449,6 +1501,23 @@ impl Db900App {
         Ok(())
     }
 
+    fn cancel_registered(
+        &self,
+        entry: &SessionEntry,
+        state: &SessionActivity,
+        active: &ActiveOperation,
+    ) {
+        if !active.cancel.swap(true, Ordering::AcqRel) {
+            let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
+            let _ = supervisor.cancel(entry.session, active.operation, active.generation);
+        }
+        if let Some((owner, interrupt)) = &state.sqlite_owner {
+            if *owner == active.operation {
+                interrupt.interrupt();
+            }
+        }
+    }
+
     /// Export the result of a read-only SELECT (CSV safe-default or NDJSON).
     ///
     /// SPRINT-024 hardening:
@@ -1462,17 +1531,34 @@ impl Db900App {
     ///   with a sensible default file name). The renderer never transmits a
     ///   path; cancelling the dialog is the honest [`ExportOutcome::Cancelled`]
     ///   outcome, not an error, and writes NOTHING.
-    /// - **M3/L2**: the streaming runs as a supervised operation whose
-    ///   cooperative cancel flag `cancel_operation` sets.
+    /// - **M3/L2**: the request owns a supervised operation before the picker.
+    ///   Cancellation while it is open prevents work after it returns.
     ///
     /// The query is streamed one row at a time through the existing M0-08
     /// export pipeline. Only a completed temporary file replaces the destination.
-    pub fn export_query(
+    pub fn export_query_for_request(
         &self,
         session_id: &str,
         sql: &str,
         format: ExportFormat,
+        request_id: u64,
     ) -> Result<ExportOutcome, AppError> {
+        self.export_query_with_target(
+            session_id,
+            sql,
+            format,
+            CancellationTarget::Request(request_id),
+        )
+    }
+
+    fn export_query_with_target(
+        &self,
+        session_id: &str,
+        sql: &str,
+        format: ExportFormat,
+        target: CancellationTarget,
+    ) -> Result<ExportOutcome, AppError> {
+        let entry = self.begin_request(session_id, target)?;
         if sql.len() > DEFAULT_LIMITS.cell_string_max {
             return Err(AppError::new(
                 "export refused: statement text exceeds the bounded-input ceiling".to_string(),
@@ -1488,41 +1574,45 @@ impl Db900App {
             ));
         }
 
-        let entry = self.session_entry(session_id)?;
+        let operation = self.start_operation(
+            &entry,
+            &mut entry.activity(),
+            OperationLane::Interactive,
+            OperationKind::Read,
+            target,
+        )?;
         let default_name = match format {
             ExportFormat::Csv => "export.csv",
             ExportFormat::Ndjson => "export.ndjson",
         };
-        let Some(target) = (self.save_dialog)(default_name) else {
+        let Some(path) = (self.save_dialog)(default_name) else {
+            let mut state = entry.activity();
+            self.cancel_registered(&entry, &state, &operation);
+            let result = Err::<(), _>(AppError::cancelled("export cancelled"));
+            self.finish_registered(&mut state, &operation, &result);
             return Ok(ExportOutcome::Cancelled);
         };
 
-        let result = self.run_supervised(
-            &entry,
-            OperationLane::Interactive,
-            OperationKind::Read,
-            |conn, active| {
+        let summary = self.run_registered(&entry, operation, |active| {
+            self.run_sqlite(&entry, active, |conn| {
                 self.lock_export_protection()
-                    .check(&target)
+                    .check(&path)
                     .map_err(|error| export_error("open", error))?;
                 match format {
                     ExportFormat::Csv => {
-                        let writer = StreamingWriter::open(&target, CsvEncoder::new())
+                        let writer = StreamingWriter::open(&path, CsvEncoder::new())
                             .map_err(|error| export_error("open", error))?;
                         self.run_export(conn, sql, writer, &active.cancel)
                     }
                     ExportFormat::Ndjson => {
-                        let writer = StreamingWriter::open(&target, NdjsonEncoder)
+                        let writer = StreamingWriter::open(&path, NdjsonEncoder)
                             .map_err(|error| export_error("open", error))?;
                         self.run_export(conn, sql, writer, &active.cancel)
                     }
                 }
-            },
-        );
-        match result {
-            Ok(summary) => Ok(ExportOutcome::Completed { summary }),
-            Err(e) => Err(e),
-        }
+            })
+        })?;
+        Ok(ExportOutcome::Completed { summary })
     }
 
     /// Close a session NATIVELY and totally (SPRINT-024 H3): the supervisor
@@ -1598,9 +1688,10 @@ impl Db900App {
         entry: &SessionEntry,
         lane: OperationLane,
         kind: OperationKind,
+        target: CancellationTarget,
         run: impl FnOnce(&mut DbConnection, &ActiveOperation) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
-        let active = self.start_operation(entry, &mut entry.activity(), lane, kind, None)?;
+        let active = self.start_operation(entry, &mut entry.activity(), lane, kind, target)?;
         self.run_registered(entry, active, |active| {
             self.run_sqlite(entry, active, |conn| run(conn, active))
         })
@@ -1617,7 +1708,7 @@ impl Db900App {
             state,
             OperationLane::Interactive,
             OperationKind::Read,
-            preview_id,
+            CancellationTarget::for_preview(preview_id),
         )
     }
 
@@ -1627,9 +1718,10 @@ impl Db900App {
         state: &mut SessionActivity,
         lane: OperationLane,
         kind: OperationKind,
-        preview_id: Option<u64>,
+        target: CancellationTarget,
     ) -> Result<ActiveOperation, AppError> {
         state.connection()?;
+        state.check_request(target)?;
         let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
         let (operation, generation) = supervisor
             .start_operation(entry.session, lane, kind)
@@ -1638,7 +1730,7 @@ impl Db900App {
             operation,
             generation,
             lane,
-            preview_id,
+            target,
             write_revision: kind.requires_write().then_some(state.mode_revision),
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -1853,6 +1945,29 @@ impl Db900App {
             .get(session_id)
             .ok_or_else(|| AppError::new("unknown session".to_string()))?;
         Ok(Arc::clone(entry))
+    }
+
+    /// Claim the request before validating its payload or opening a dialog.
+    /// A higher ID can supersede an earlier request that has not started yet.
+    fn begin_request(
+        &self,
+        session_id: &str,
+        target: CancellationTarget,
+    ) -> Result<Arc<SessionEntry>, AppError> {
+        let entry = self.session_entry(session_id)?;
+        if let CancellationTarget::Request(id) = target {
+            validate_request_id(id)?;
+            let mut state = entry.activity();
+            state.connection()?;
+            if id <= state.latest_request_id {
+                return Err(AppError::new(
+                    "operation request ID is no longer current; try again".into(),
+                ));
+            }
+            state.latest_request_id = id;
+            state.request_cancelled_before_admission = false;
+        }
+        Ok(entry)
     }
 
     // ------------------------------------------------------------------
@@ -2077,14 +2192,35 @@ impl Db900App {
     /// Every refusal is a distinct, actionable, redacted [`AppError`]; user
     /// statement text is never echoed into an error (the only dynamic tokens
     /// are keyword-table verbs, which are classifier-owned).
-    pub fn execute_mutation(
+    pub fn execute_mutation_for_request(
         &self,
         session_id: &str,
         sql: &str,
         confirmed_sql: &str,
         typed_word: Option<&str>,
         review_id: &str,
+        request_id: u64,
     ) -> Result<MutationOutcome, AppError> {
+        self.execute_mutation_with_target(
+            session_id,
+            sql,
+            confirmed_sql,
+            typed_word,
+            review_id,
+            CancellationTarget::Request(request_id),
+        )
+    }
+
+    fn execute_mutation_with_target(
+        &self,
+        session_id: &str,
+        sql: &str,
+        confirmed_sql: &str,
+        typed_word: Option<&str>,
+        review_id: &str,
+        target: CancellationTarget,
+    ) -> Result<MutationOutcome, AppError> {
+        let entry = self.begin_request(session_id, target)?;
         // (0) Bounded input, mirroring review_statement's refusal: the
         // statement text is untrusted; refuse it BEFORE the classifier (or
         // any other rule) runs.
@@ -2093,8 +2229,6 @@ impl Db900App {
                 "mutation refused: statement text exceeds the bounded-input ceiling".to_string(),
             ));
         }
-        // (1) Session exists.
-        let entry = self.session_entry(session_id)?;
         // (2) Byte-equal confirmation echo.
         if confirmed_sql.as_bytes() != sql.as_bytes() {
             return Err(AppError::new(
@@ -2164,6 +2298,7 @@ impl Db900App {
             // before showing the dialog. Neither step holds a lock over it.
             let mut state = entry.activity();
             state.connection()?;
+            state.check_request(target)?;
             let reviewed = state
                 .pending_write
                 .take_if(|pending| pending.id == review_id && pending.sql == sql);
@@ -2173,18 +2308,20 @@ impl Db900App {
                         .to_owned(),
                 ));
             }
-            self.start_operation(&entry, &mut state, OperationLane::Interactive, kind, None)?
+            self.start_operation(&entry, &mut state, OperationLane::Interactive, kind, target)?
         };
         self.run_registered(&entry, operation, |active| {
             // (6) NATIVE user factor (H4): the dialog text carries the EXACT
             // statement for human verification. Declined -> refused, nothing
             // executed (and nothing recorded in history — it never ran).
-            if !(self.confirm)(&Confirmation::Mutation {
+            let confirmed = (self.confirm)(&Confirmation::Mutation {
                 database_path: entry.path.clone(),
                 sql: sql.to_string(),
                 verb: verb.to_string(),
                 destructive: c.destructive,
-            }) {
+            });
+            active.check_cancellation()?;
+            if !confirmed {
                 return Err(AppError::new(
                     "mutation refused: the native confirmation was declined; \
                      nothing was executed"
@@ -2395,6 +2532,47 @@ impl Db900App {
 #[cfg(test)]
 #[allow(dead_code)]
 impl Db900App {
+    /// Legacy session cancellation can interrupt an untagged operation and
+    /// discard an untagged continuation, without attributing it to a Query.
+    pub fn cancel_operation(&self, session_id: &str) -> Result<(), AppError> {
+        self.cancel_matching(session_id, None)
+    }
+
+    pub fn browse_page(
+        &self,
+        session_id: &str,
+        request: BrowsePageRequest,
+    ) -> Result<BrowsePage, AppError> {
+        self.browse_page_with_target(session_id, request, CancellationTarget::Legacy)
+    }
+
+    pub fn export_query(
+        &self,
+        session_id: &str,
+        sql: &str,
+        format: ExportFormat,
+    ) -> Result<ExportOutcome, AppError> {
+        self.export_query_with_target(session_id, sql, format, CancellationTarget::Legacy)
+    }
+
+    pub fn execute_mutation(
+        &self,
+        session_id: &str,
+        sql: &str,
+        confirmed_sql: &str,
+        typed_word: Option<&str>,
+        review_id: &str,
+    ) -> Result<MutationOutcome, AppError> {
+        self.execute_mutation_with_target(
+            session_id,
+            sql,
+            confirmed_sql,
+            typed_word,
+            review_id,
+            CancellationTarget::Legacy,
+        )
+    }
+
     /// Start a preview pull: first 100-row (or byte-capped) batch of `sql`.
     pub fn start_query(&self, session_id: &str, sql: &str) -> Result<QueryResult, AppError> {
         self.start_preview(session_id, sql, None)
@@ -2469,6 +2647,15 @@ const OBJECT_LIST_ABSOLUTE: usize = 10_000;
 const OBJECT_NAME_MAX: usize = 256;
 /// Hard ceiling on columns returned by one describe.
 const COLUMN_LIST_ABSOLUTE: usize = 1_024;
+
+fn validate_request_id(request_id: u64) -> Result<(), AppError> {
+    if !(1..=(1 << 53) - 1).contains(&request_id) {
+        return Err(AppError::new(
+            "operation request ID must be a positive safe integer".into(),
+        ));
+    }
+    Ok(())
+}
 
 fn preview_pull_limits() -> Limits {
     let mut limits = DEFAULT_LIMITS;

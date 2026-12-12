@@ -182,9 +182,11 @@ export async function browsePage(
   sortColumn: string | null,
   sortDirection: string | null,
   page: number,
+  requestId: number,
 ): Promise<BrowsePage> {
   return invoke<BrowsePage>("browse_page", {
     sessionId,
+    requestId,
     request: {
       object_name: objectName,
       filter_column: filterColumn,
@@ -196,8 +198,12 @@ export async function browsePage(
   });
 }
 
-export async function cancelOperation(sessionId: string, previewId?: number): Promise<void> {
-  return invoke("cancel_operation", { sessionId, previewId });
+type CancelTarget = { previewId: number; requestId?: never } | { requestId: number; previewId?: never };
+
+export async function cancelOperation(sessionId: string, target: CancelTarget): Promise<void> {
+  return target.requestId === undefined
+    ? invoke("cancel_operation", { sessionId, previewId: target.previewId })
+    : invoke("cancel_operation", { sessionId, requestId: target.requestId });
 }
 
 // Export the result of a read-only query. SPRINT-024 H2: there is no path
@@ -208,8 +214,9 @@ export async function exportQuery(
   sessionId: string,
   sql: string,
   format: string,
+  requestId: number,
 ): Promise<ExportOutcome> {
-  return invoke<ExportOutcome>("export_query", { sessionId, sql, format });
+  return invoke<ExportOutcome>("export_query", { sessionId, sql, format, requestId });
 }
 
 // Close the native session totally (supervisor close, elevation dies with the
@@ -260,6 +267,7 @@ export async function executeMutation(
   confirmedSql: string,
   typedWord: string | null,
   reviewId: string,
+  requestId: number,
 ): Promise<MutationOutcome> {
   return invoke<MutationOutcome>("execute_mutation", {
     sessionId,
@@ -267,5 +275,6 @@ export async function executeMutation(
     confirmedSql,
     typedWord,
     reviewId,
+    requestId,
   });
 }

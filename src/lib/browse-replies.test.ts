@@ -9,6 +9,7 @@ import type { BrowsePage, DiscoverResult, ObjectInfo } from "./ipc";
 
 const ipc = vi.hoisted(() => ({
   browsePage: vi.fn<typeof import("./ipc").browsePage>(),
+  cancelOperation: vi.fn<typeof import("./ipc").cancelOperation>(),
   describeObject: vi.fn<typeof import("./ipc").describeObject>(),
   discover: vi.fn<typeof import("./ipc").discover>(),
 }));
@@ -166,7 +167,7 @@ describe("Browse page reply ownership", () => {
 
       object.current = table("labels", "active_column");
       await settle();
-      expect(ipc.browsePage).toHaveBeenCalledWith(sid, "labels", null, null, null, null, 0);
+      expect(ipc.browsePage).toHaveBeenCalledWith(sid, "labels", null, null, null, null, 0, expect.any(Number));
       if (outcome === "success") old.resolve(table("events", "stale_column"));
       else old.reject(new Error("stale describe failure"));
       await settle();
@@ -216,7 +217,7 @@ describe("Browse page reply ownership", () => {
     const { panel } = mountPanel(table("events", "value"));
     await settle();
     button("Next").click();
-    expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 1);
+    expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 1, expect.any(Number));
     panel.resetView();
     panel.refreshPage();
     panel.previousPage();
@@ -236,8 +237,51 @@ describe("Browse page reply ownership", () => {
     expect(button("Next").disabled).toBe(true);
     panel.resetView();
     await settle();
-    expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 0);
+    expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 0, expect.any(Number));
     expect(text()).toContain("reset event");
+  });
+
+  it("keeps Cancel errors with the latest attempt for the current page request", async () => {
+    const first = deferred<BrowsePage>();
+    const replacement = deferred<BrowsePage>();
+    ipc.browsePage.mockReturnValueOnce(first.promise).mockReturnValueOnce(replacement.promise);
+    const oldCancel = deferred<void>();
+    const replacedPageCancel = deferred<void>();
+    ipc.cancelOperation
+      .mockReturnValueOnce(oldCancel.promise)
+      .mockRejectedValueOnce(new Error("current cancellation failed"))
+      .mockReturnValueOnce(replacedPageCancel.promise);
+    const { object, panel } = mountPanel(table("events", "value"));
+    await settle();
+    const firstId = ipc.browsePage.mock.calls[0][7];
+
+    const obsolete = panel.cancel();
+    await panel.cancel();
+    expect(ipc.cancelOperation.mock.calls).toEqual([
+      [sid, { requestId: firstId }],
+      [sid, { requestId: firstId }],
+    ]);
+    oldCancel.reject(new Error("obsolete attempt failed"));
+    await obsolete;
+    await settle();
+    expect(alertText()).toBe("current cancellation failed");
+
+    const late = panel.cancel();
+    object.current = table("labels", "value");
+    await settle();
+    const replacementId = ipc.browsePage.mock.calls[1][7];
+    expect(replacementId).toBe(firstId + 1);
+    replacedPageCancel.reject(new Error("old page cancellation failed"));
+    await late;
+    await settle();
+    expect(alertText()).toBeNull();
+    expect(panel.operationActive()).toBe(true);
+
+    first.resolve(page("events", "old page"));
+    replacement.resolve(page("labels", "replacement page"));
+    await settle();
+    expect(text()).toContain("replacement page");
+    expect(text()).not.toContain("old page");
   });
 
   it("shows current describe and page failures and clears them after a successful refresh", async () => {

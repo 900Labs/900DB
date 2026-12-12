@@ -36,6 +36,8 @@ The **native confirmation dialog** shows the target database path and the exact 
 
 If the session changes mode while the native write confirmation is open, 900DB refuses the pending write even if the session returns to write mode. Check the current mode and press **Run** to review the statement again. A write canceled while awaiting confirmation or during statement preparation leaves no Activity entry.
 
+**Cancel** targets that attempt only. The write can finish before the request arrives. Check the result and the affected rows before running the statement again. Cancel cannot undo a committed change.
+
 ### Enabling write mode
 
 While the session is read-only, the review dialog offers "Enable write mode…". Elevation is session-scoped:

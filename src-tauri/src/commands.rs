@@ -185,21 +185,24 @@ pub fn browse_page(
     app: State<'_, Db900App>,
     session_id: String,
     request: BrowsePageRequest,
+    request_id: u64,
 ) -> Result<BrowsePage, String> {
-    app.browse_page(&session_id, request)
+    app.browse_page_for_request(&session_id, request, request_id)
         .map_err(app_error_to_string)
 }
 
-/// Only an explicit preview ID can cancel a tagged Query preview.
+/// Cancel exactly one named Query preview or workbench request.
 #[tauri::command]
 pub fn cancel_operation(
     app: State<'_, Db900App>,
     session_id: String,
     preview_id: Option<u64>,
+    request_id: Option<u64>,
 ) -> Result<(), String> {
-    match preview_id {
-        Some(id) => app.cancel_matching(&session_id, Some(id)),
-        None => app.cancel_operation(&session_id),
+    match (preview_id, request_id) {
+        (Some(id), None) => app.cancel_matching(&session_id, Some(id)),
+        (None, Some(id)) => app.cancel_request(&session_id, id),
+        _ => return Err("Cancel requires exactly one preview ID or request ID".into()),
     }
     .map_err(app_error_to_string)
 }
@@ -230,8 +233,9 @@ pub fn export_query(
     session_id: String,
     sql: String,
     format: ExportFormat,
+    request_id: u64,
 ) -> Result<ExportOutcome, String> {
-    app.export_query(&session_id, &sql, format)
+    app.export_query_for_request(&session_id, &sql, format, request_id)
         .map_err(app_error_to_string)
 }
 
@@ -484,7 +488,7 @@ pub fn leave_change_session(
 
 /// Execute ONE gated mutation on an elevated session (DEC-0003 M1 gate).
 ///
-/// Delegates to [`Db900App::execute_mutation`]. ALL rules are enforced
+/// Delegates to [`Db900App::execute_mutation_for_request`]. ALL rules are enforced
 /// natively, in order: session exists; supervisor write-enabled;
 /// `confirmed_sql` byte-equal to `sql`; single-statement DataWrite/
 /// SchemaChange classification with a keyword-table primary verb; destructive
@@ -501,13 +505,15 @@ pub fn execute_mutation(
     confirmed_sql: String,
     typed_word: Option<String>,
     review_id: String,
+    request_id: u64,
 ) -> Result<MutationOutcome, String> {
-    app.execute_mutation(
+    app.execute_mutation_for_request(
         &session_id,
         &sql,
         &confirmed_sql,
         typed_word.as_deref(),
         &review_id,
+        request_id,
     )
     .map_err(app_error_to_string)
 }

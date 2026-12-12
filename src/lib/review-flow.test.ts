@@ -391,6 +391,7 @@ describe("review dialog (data write / schema change, single statement)", () => {
       SQL,
       null,
       REVIEW_ID,
+      expect.any(Number),
     );
     expect(reviewDialog()).toBeNull();
     expect(document.querySelector(".export-msg")?.textContent).toBe(
@@ -410,7 +411,7 @@ describe("review dialog (data write / schema change, single statement)", () => {
     confirmButton().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await settle();
 
-    expect(ipc.executeMutation).toHaveBeenCalledWith(RW_SESSION.session_id, SQL, SQL, null, REVIEW_ID);
+    expect(ipc.executeMutation).toHaveBeenCalledWith(RW_SESSION.session_id, SQL, SQL, null, REVIEW_ID, expect.any(Number));
     const message = document.querySelector(".export-msg")?.textContent ?? "";
     expect(message).toBe("Schema change applied.");
     expect(message).not.toContain("rows affected: 0");
@@ -606,6 +607,7 @@ describe("destructive statements: renderer mirrors the native typed-verb rule", 
       SQL,
       "dElEtE",
       REVIEW_ID,
+      expect.any(Number),
     );
     expect(document.querySelector(".export-msg")?.textContent).toBe(
       "Statement applied — rows affected: 2.",

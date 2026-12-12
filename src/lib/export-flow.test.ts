@@ -159,7 +159,9 @@ describe("native-bound export flow (SPRINT-024 H2)", () => {
 
     expect(ipc.exportQuery).toHaveBeenCalledTimes(1);
     const args = ipc.exportQuery.mock.calls[0] as unknown[];
-    expect(args, "the renderer sends (sessionId, sql, format) only — never a path").toHaveLength(3);
+    expect(args, "export receives a request ID and no path").toEqual([
+      SYNTHETIC_SESSION.session_id, expect.any(String), "Csv", expect.any(Number),
+    ]);
     expect(
       JSON.stringify(args),
       "no filesystem path may cross the boundary",
@@ -247,6 +249,10 @@ describe("native-bound export flow (SPRINT-024 H2)", () => {
     exportButton(root).click();
     await settle();
     expect(operationAnnouncement(root)?.textContent).toBe("Export cancelled.");
+    const [original, replacement] = ipc.exportQuery.mock.calls;
+    expect(original[0]).toBe(SYNTHETIC_SESSION.session_id);
+    expect(replacement[0]).toBe("replacement-session");
+    expect(replacement[3]).toBe(original[3] + 1);
 
     finish();
     await settle();

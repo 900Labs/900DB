@@ -32,6 +32,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- A delayed Cancel for a SQLite Browse page, export or reviewed write can no longer interrupt the next operation on the same connection. The original operation may still finish before Cancel arrives.
+
 - When a Query preview and Browse page overlap, Cancel now targets the visible tab. You can still cancel a lone background query from Browse.
 - Cancel can interrupt a slow SQLite Query while the first or a later batch is running. Rows already shown stay visible. A competing schema lookup or mode change may ask you to retry once the query stops.
 

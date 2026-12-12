@@ -241,8 +241,8 @@ describe("draft restore on startup (CMD-010: visibly unexecuted)", () => {
     expect(textarea().value).toBe(RESTORED_SQL);
     expect(root.textContent).not.toContain(RESTORED_NOTICE);
     expect(ipc.exportQuery.mock.calls).toEqual([
-      [RO_SESSION.session_id, RESTORED_SQL, "Csv"],
-      [RO_SESSION.session_id, RESTORED_SQL, "Csv"],
+      [RO_SESSION.session_id, RESTORED_SQL, "Csv", expect.any(Number)],
+      [RO_SESSION.session_id, RESTORED_SQL, "Csv", expect.any(Number)],
     ]);
     expect(ipc.loadDraft).toHaveBeenCalledTimes(1);
     expect(ipc.saveDraft).not.toHaveBeenCalled();
