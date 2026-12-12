@@ -12,7 +12,9 @@ You can also open a disposable copy of a `.db`, `.sqlite` or `.sqlite3` file. Th
 
 ## Browse two pages
 
-Select **items** in the navigator and press Enter to open **Browse**. Set **Sort** to **id**, leave **Ascending** selected and choose **Apply**. The first page contains 100 rows starting at ID 1. Choose **Next** to see the last 50 starting at ID 101. [Browse](../user-guide/browse-data.md) reads one page at a time.
+Select **items** in the navigator and press Enter to open **Browse**. Set **Sort** to **id**, leave **Ascending** selected and choose **Apply**. The first page contains 100 rows starting at ID 1. Choose **Next** to see the last 50 starting at ID 101. Browse reads one page at a time.
+
+To find a specific item, see [Filter rows](../user-guide/browse-data.md#filter-rows).
 
 ## Run a SQLite query
 

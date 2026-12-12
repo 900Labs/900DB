@@ -8,7 +8,7 @@
 
 - Open a SQLite file using the native file picker (`Mod+O`). Each session starts read-only.
 - Inspect tables, views, and columns. Browse 100 rows at a time with an equality filter and column sorting.
-- Run one SQL statement at a time (`Mod+Enter`). Read previews stop at 1,000 rows or 8 MiB and can be cancelled. Writes require explicit session elevation, statement review, and native confirmation.
+- Run one SQL statement at a time (`Mod+Enter`). Read previews stop at 1,000 rows or an estimated 8 MiB and can be cancelled. Writes require explicit session elevation, statement review, and native confirmation.
 - Copy or inspect result values. **Export query SQL** (`Mod+Shift+E`) reruns the current read-only SQL in the Query editor and streams CSV or NDJSON to a file chosen in the native save dialog.
 - Restore local query drafts without running them and review recent activity. Open the command palette with `Mod+K`, cycle regions with `F6`, or press `F1` for offline help after building it with `make help-embed`.
 

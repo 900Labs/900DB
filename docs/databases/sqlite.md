@@ -10,7 +10,7 @@ The development tests open a file created with SQLite 3.35.5, check Browse and Q
 - Every session starts read-only. The status-bar toggle can elevate after an operating-system confirm, or return the session to safe mode. If the file is not writable, elevation fails and the session stays read-only.
 - The navigator lists table and view names on connect and loads columns when you expand a branch.
 - Browse loads 100-row pages with a bound equality filter, column sort, and unstable offset paging. No `COUNT(*)`.
-- Query runs one statement. Reads pull 100-row windows up to 1,000 rows or 8 MiB. Writes go through classification and two confirms.
+- Query runs one statement. Reads pull 100-row windows up to 1,000 rows or an estimated 8 MiB. Writes go through classification and two confirms.
 - Export reruns the Query editor SQL as CSV or NDJSON. It does not export the Browse page.
 - Local drafts restore and never auto-run. Activity keeps the last 100 executed statements.
 

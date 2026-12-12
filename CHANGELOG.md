@@ -58,7 +58,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - File → Export and Database → Disconnect run the same actions as the existing export and close-session commands. The advertised Open / Run / Cancel / Export accelerators are bound.
 - Object discovery is names-only and supervised on the metadata lane. Columns load when a navigator branch is expanded (`describe_object`). Supervisor errors use a redacted Display, not a Debug dump. Offline help no longer emits Edit-on-GitHub links.
 - A dedicated Browse tab loads 100-row pages with adapter-quoted identifiers, bound equality filters, enum sort, and explicitly unstable offset paging. Open object / Data → Browse opens that tab instead of only prefilling SQL.
-- The query editor pulls preview rows in 100-row windows up to 1,000 rows or 8 MiB and does not inject `LIMIT` into user SQL.
+- The query editor pulls preview rows in 100-row windows up to 1,000 rows or an estimated 8 MiB and does not inject `LIMIT` into user SQL.
 - The results grid is virtualized so the live DOM stays within the 3,000-node budget.
 - Local query drafts restore on startup and never auto-run. Activity lists the last 100 executed statements. Settings shows the live history count, the 100-entry cap, Clear all activity…, a local-storage sentence, and the draft-restore sentence.
 - Blank query (`Mod+T` / `Mod+W`) clears the one query workspace (discard confirm if the editor has text). Close tab is a hidden alias. Clear result clears the grid only.

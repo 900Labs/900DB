@@ -16,6 +16,17 @@ The browser is a bounded window into a database result, not a local copy of the 
 - The grid renders the visible rows and columns plus a small margin. In a short window, scroll down past the filter and pager to reach the grid.
 - A long cell preview shows the first 160 Unicode code points followed by an ellipsis (…). Hover keeps the row height fixed. Use **Inspect value** or a copy command to access the underlying value.
 
+## Filter rows
+
+In **Browse**, choose a column under **Filter**, enter a value in the `equals…` field and choose **Apply**. Browse shows page 1 of the rows where the column equals that value.
+
+For example, in the [sample inventory](../getting-started/first-connection.md#open-the-sample), choose **name**, enter `Item 010` and choose **Apply**. Only item 10 appears.
+
+- To clear the filter and keep the current sort, choose **(none)** under **Filter**, then choose **Apply**.
+- To clear both the filter and the sort, choose **Reset**.
+
+Both actions return to page 1. Leaving the value empty with a column selected filters for an empty string.
+
 ## Copy and inspect on Browse cells
 
 A focused Browse cell uses the same copy forms and **Inspect value** modal as Query results. See [Query workbench](query-workbench.md#copying-values). Inspect value is a development-build feature in this tree, not a packaged release.
