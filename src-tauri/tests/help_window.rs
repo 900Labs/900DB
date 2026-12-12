@@ -9,8 +9,8 @@
 //! 1. **Navigation predicate** (`help_allows_url`): ONLY the app-local
 //!    origins pass (`tauri://localhost`, `https://tauri.localhost`,
 //!    `http://tauri.localhost`, and the dev origin `http://localhost:1420`
-//!    in debug builds only — SPRINT-024 M2), and ONLY at the app root or
-//!    under `/help/`. External https/http/ws, `data:`/`blob:`,
+//!    in debug builds only — SPRINT-024 M2), within the help package.
+//!    Simple section fragments on bundled links are allowed. External https/http/ws, `data:`/`blob:`,
 //!    scheme-relative, lookalike host/port, userinfo, odd-casing, and
 //!    non-help app paths are all blocked. The profile-pure variant
 //!    (`help_allows_url_profile(url, false)`) pins the RELEASE behavior:
@@ -62,6 +62,50 @@ fn predicate_allows_all_four_app_local_origin_forms() {
         "http://localhost:1420/help/index.html",
     ] {
         assert!(help_allows_url(url), "app-local URL must be allowed: {url}");
+    }
+}
+
+#[test]
+fn bundled_section_links_work_only_on_eligible_help_origins() {
+    for origin in HELP_ALLOWED_ORIGINS {
+        for page in [
+            "/help/user-guide/browse-data/#filter-rows",
+            "/help/reference/troubleshooting/index.html#missing-draft-or-activity-history",
+            "/help/index.html#section_2",
+        ] {
+            let url = format!("{origin}{page}");
+            assert!(help_allows_url_profile(&url, true), "{url}");
+            assert_eq!(
+                help_allows_url_profile(&url, false),
+                *origin != HELP_DEV_ORIGIN
+            );
+        }
+    }
+    // A renderer command still supplies a page path only.
+    let page = "help/user-guide/browse-data/index.html#filter-rows";
+    assert!(help_page_url(page).is_none());
+    assert!(help_navigate_url("tauri://localhost", page).is_none());
+}
+
+#[test]
+fn section_links_do_not_admit_other_paths_or_url_syntax() {
+    for url in [
+        "https://example.invalid/help/#filter-rows",
+        "tauri://localhost/#filter-rows",
+        "tauri://localhost/helpish/#filter-rows",
+        "tauri://localhost/help/../#filter-rows",
+        "tauri://localhost/help/%2e%2e/#filter-rows",
+        "tauri://localhost/help/?q=1#filter-rows",
+        "tauri://localhost/help/#",
+        "tauri://localhost/help/#two#parts",
+        "tauri://localhost/help/#section?q=1",
+        "tauri://localhost/help/#two words",
+        "tauri://localhost/help/#%2e%2e",
+        "tauri://localhost/help/#../index",
+        "tauri://localhost/help/#a\\b",
+        "tauri://localhost/help/#https://example.invalid",
+    ] {
+        assert!(!help_allows_url_profile(url, true), "{url}");
     }
 }
 
@@ -179,9 +223,9 @@ fn predicate_requires_a_boundary_after_the_origin() {
 }
 
 #[test]
-fn predicate_confines_navigable_paths_to_root_and_help_pages() {
+fn predicate_confines_navigable_paths_to_help_pages() {
     // SPRINT-024 M2 defense in depth: an allowed ORIGIN with a non-help path
-    // is blocked — only the app root and `/help/...` pages may navigate.
+    // is blocked, including the app root.
     for url in [
         "http://localhost:1420/other.html",
         "http://localhost:1420/app/main.js",

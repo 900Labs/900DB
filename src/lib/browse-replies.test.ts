@@ -61,7 +61,7 @@ function mountPanel(initial: ObjectInfo) {
   const target = document.body;
   const object = fromStore(writable(initial));
   const closing = fromStore(writable(false));
-  const operation = vi.fn<(active: boolean) => void>();
+  const panelRef = fromStore(writable<BrowsePanel | null>(null));
   const panel = mount(BrowsePanel, {
     target,
     props: {
@@ -73,11 +73,24 @@ function mountPanel(initial: ObjectInfo) {
       get object() {
         return object.current;
       },
-      onOperationChange: operation,
+      get commandContext() {
+        return {
+          connected: true,
+          hasActiveOperation: panelRef.current?.operationActive() ?? false,
+          sessionClosing: closing.current,
+          hasBrowseTab: true,
+          browsePosition: panelRef.current?.pagePosition(),
+          helpInstalled: false,
+          hasSelectedObject: true,
+          copyTargetAvailable: false,
+          contextMenuTargetAvailable: false,
+        };
+      },
     },
   });
+  panelRef.current = panel;
   cleanup = () => void unmount(panel);
-  return { panel, closing, object, operation };
+  return { panel, closing, object };
 }
 
 function mountSidebar() {
@@ -147,7 +160,7 @@ describe("Browse page reply ownership", () => {
       const current = deferred<BrowsePage>();
       ipc.describeObject.mockReturnValueOnce(old.promise);
       ipc.browsePage.mockReturnValueOnce(current.promise);
-      const { object, operation } = mountPanel(table("events"));
+      const { object, panel } = mountPanel(table("events"));
       await settle();
       expect(ipc.describeObject).toHaveBeenCalledWith(sid, "events");
 
@@ -160,12 +173,12 @@ describe("Browse page reply ownership", () => {
       expect(ipc.browsePage).toHaveBeenCalledTimes(1);
       expect(text()).not.toContain("stale_column");
       expect(alertText()).toBeNull();
-      expect(operation).toHaveBeenLastCalledWith(true);
+      expect(panel.operationActive()).toBe(true);
 
       current.resolve(page("labels", "active label"));
       await settle();
       expect(text()).toContain("active label");
-      expect(operation).toHaveBeenLastCalledWith(false);
+      expect(panel.operationActive()).toBe(false);
     },
   );
 
@@ -194,30 +207,37 @@ describe("Browse page reply ownership", () => {
     expect(button("Next").disabled).toBe(true);
   });
 
-  it("keeps the active same-object view loading after a superseded request fails", async () => {
-    const old = deferred<BrowsePage>();
-    const current = deferred<BrowsePage>();
+  it("blocks additional page loads until the current request settles", async () => {
+    const next = deferred<BrowsePage>();
     ipc.browsePage
       .mockResolvedValueOnce(page("events", "first event", 0, true))
-      .mockReturnValueOnce(old.promise)
-      .mockReturnValueOnce(current.promise);
-    const { panel, operation } = mountPanel(table("events", "value"));
+      .mockReturnValueOnce(next.promise)
+      .mockResolvedValueOnce(page("events", "reset event"));
+    const { panel } = mountPanel(table("events", "value"));
     await settle();
     button("Next").click();
     expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 1);
     panel.resetView();
+    panel.refreshPage();
+    panel.previousPage();
+    panel.nextPage();
+    await settle();
+    expect(ipc.browsePage).toHaveBeenCalledTimes(2);
+    expect(panel.operationActive()).toBe(true);
+    expect(button("Apply").disabled).toBe(true);
+    expect(button("Reset").disabled).toBe(true);
+    expect(button("Next").disabled).toBe(true);
+
+    next.resolve(page("events", "last event", 1));
+    await settle();
+    expect(text()).toContain("last event");
+    expect(panel.operationActive()).toBe(false);
+    expect(button("Previous").disabled).toBe(false);
+    expect(button("Next").disabled).toBe(true);
+    panel.resetView();
+    await settle();
     expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 0);
-
-    old.reject(new Error("obsolete page failure"));
-    await settle();
-    expect(alertText()).toBeNull();
-    expect(operation).toHaveBeenLastCalledWith(true);
-    expect(text()).toContain("first event");
-
-    current.resolve(page("events", "new first event"));
-    await settle();
-    expect(text()).toContain("new first event");
-    expect(operation).toHaveBeenLastCalledWith(false);
+    expect(text()).toContain("reset event");
   });
 
   it("shows current describe and page failures and clears them after a successful refresh", async () => {
@@ -250,11 +270,11 @@ describe("Browse page reply ownership", () => {
       .mockReturnValueOnce(old.promise)
       .mockResolvedValueOnce(table("events", "value"));
     ipc.browsePage.mockResolvedValueOnce(page("events", "available after close failed"));
-    const { panel, closing, operation } = mountPanel(table("events"));
+    const { panel, closing } = mountPanel(table("events"));
     await settle();
     closing.current = true;
     await settle();
-    expect(operation).toHaveBeenLastCalledWith(false);
+    expect(panel.operationActive()).toBe(false);
     panel.refreshPage();
     expect(ipc.describeObject).toHaveBeenCalledTimes(1);
     closing.current = false;

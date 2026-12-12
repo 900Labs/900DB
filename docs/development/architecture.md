@@ -48,6 +48,8 @@ SQLite Browse stops at 100 rows or an estimated 512 KiB. Each session remembers 
 
 The native core limits each preview batch to 100 rows and an estimated 512 KiB. It counts the adapter's envelope estimates toward a cumulative 1,000-row or 8 MiB ceiling. `truncated` indicates that the engine found more rows. A null `next_token` ends the pull even when `truncated` is true. An exact fit can be complete. Empty batches never advance a preview.
 
+A Query preview produces at most one Activity entry. The core waits for the final native batch, an error or confirmed cancellation. It retains a column signature to reject incompatible rows after a schema change. Clearing Activity prevents pending previews from repopulating the list. An abandoned continuation adds no entry. Saving a history entry is best effort.
+
 The renderer accepts progress, failures and completion only for the current request. Clearing or blanking the editor's result stops further pulls. Browse pages, object descriptions and schema discovery also discard replies superseded by a newer request or session change.
 
 Interactive concurrency is globally capped and normally limited to one active operation per connection/session. Exports bypass renderer row materialization and stream from adapter to a temporary file. Open-database and export destinations are chosen in native OS dialogs; the renderer does not transmit filesystem paths.
@@ -58,7 +60,9 @@ Each native export exclusively creates a randomized temporary file beside the de
 
 The writer checks file identity before cleanup and leaves an unrecognized entry alone. This assumes a trusted destination directory. The checks cannot prevent another process from changing the directory between a check and the filesystem operation. The writer does not sync the parent directory or guarantee recovery after power loss.
 
-The SQLite session tracks interactive work and schema lookups separately. Cancel selects the current interactive operation when the native command runs. It sets that operation's cancellation flag and interrupts SQLite only if the same operation owns the connection. A metadata lookup cannot replace the cancellation target. The command carries a session ID, so it cannot identify an earlier operation if another has already started before the command arrives.
+The SQLite session tracks interactive work and schema lookups separately. Each Query preview carries a per-session request ID from start through cancellation. A stale ID has no effect. A matching Cancel can retire a pending continuation or set the running batch’s cancellation flag. The core interrupts SQLite only while that batch owns the connection. A metadata lookup cannot replace the cancellation target.
+
+The desktop commands are synchronous. In a macOS WebView test, Cancel reached the native handler only after the current read finished. Browse, export and write cancellation target the current untagged operation on that session. A delayed request can miss its intended operation. It cannot cancel a tagged Query preview.
 
 The native core publishes a mode change together with its replacement connection. Each operation takes its interrupt handle from the connection it actually uses. Confirmation dialogs run outside the session locks. A pending write must still have the same write-mode approval when it reaches SQLite. The adapter checks for cancellation after preparation and before starting execution. Once a statement starts, interruption is best effort.
 ## Engine boundary

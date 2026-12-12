@@ -82,9 +82,9 @@
 //! never executes anything. When the store failed to open at startup, every
 //! command returns the distinct honest "local state unavailable" refusal.
 //!
-//! No `tokio`, no async runtime. The commands are synchronous; a long query
-//! holds its per-session connection lock and is abortable via
-//! [`cancel_operation`] from the renderer.
+//! These handlers are synchronous. A WebView cancellation may reach
+//! [`cancel_operation`] only after the current batch finishes, even though
+//! the core can interrupt an active SQLite call from another thread.
 
 use tauri::State;
 
@@ -144,9 +144,13 @@ pub fn start_query(
     app: State<'_, Db900App>,
     session_id: String,
     sql: String,
+    preview_id: Option<u64>,
 ) -> Result<QueryResult, String> {
-    app.start_query(&session_id, &sql)
-        .map_err(app_error_to_string)
+    match preview_id {
+        Some(id) => app.start_preview(&session_id, &sql, Some(id)),
+        None => app.start_query(&session_id, &sql),
+    }
+    .map_err(app_error_to_string)
 }
 
 /// Next preview batch for the single-use token returned by the prior batch.
@@ -171,13 +175,18 @@ pub fn browse_page(
         .map_err(app_error_to_string)
 }
 
-/// Request cancellation of a running query on a session.
-///
-/// Delegates to [`Db900App::cancel_operation`]. Idempotent.
+/// Only an explicit preview ID can cancel a tagged Query preview.
 #[tauri::command]
-pub fn cancel_operation(app: State<'_, Db900App>, session_id: String) -> Result<(), String> {
-    app.cancel_operation(&session_id)
-        .map_err(app_error_to_string)
+pub fn cancel_operation(
+    app: State<'_, Db900App>,
+    session_id: String,
+    preview_id: Option<u64>,
+) -> Result<(), String> {
+    match preview_id {
+        Some(id) => app.cancel_matching(&session_id, Some(id)),
+        None => app.cancel_operation(&session_id),
+    }
+    .map_err(app_error_to_string)
 }
 
 /// Close a connected session NATIVELY and totally (SPRINT-024 H3).
@@ -247,14 +256,9 @@ pub(crate) const HELP_ALLOWED_ORIGINS: &[&str] = &[
 /// The Vite dev origin (allowed only in debug builds).
 pub(crate) const HELP_DEV_ORIGIN: &str = "http://localhost:1420";
 
-/// Pure navigation predicate for the help window (SPRINT-024 M2): allow a
-/// URL iff its origin is one of [`HELP_ALLOWED_ORIGINS`] (compared
-/// case-insensitively, as URL schemes and hosts are), the character after a
-/// matching origin is the end of the string or `/` (so lookalike hosts/ports,
-/// `http://localhost:14200/`, userinfo forms cannot ride a prefix match), AND
-/// the path is navigable (empty, `/`, or `/help/`-prefixed). The dev origin
-/// is honored only when the debug profile is active (`cfg!(debug_assertions)`),
-/// so a release build never accepts it.
+/// Limit the help window to the bundled help path on an exact local origin.
+/// The slash before the path excludes lookalike hosts, ports and userinfo.
+/// Only debug builds may load the development origin.
 pub(crate) fn help_allows_url(url: &str) -> bool {
     help_allows_url_profile(url, cfg!(debug_assertions))
 }
@@ -275,24 +279,26 @@ pub(crate) fn help_allows_url_profile(url: &str, allow_dev_origin: bool) -> bool
     })
 }
 
-/// True for the only path shapes the help webview may navigate to: the
-/// embedded package's `/help` and `/help/...` pages. Percent-encoding, query
-/// strings, fragments, backslashes, and `..` fail closed so a traversal
-/// cannot ride the prefix. The app root is not navigable (that would load
-/// the main shell in this window).
+/// Bundled pages link to section IDs such as `#filter-rows`. Check the
+/// fragment separately so it cannot change the path or origin checks.
+/// The renderer-facing `help_page_url` still takes a plain HTML path.
 fn is_navigable_help_path(rest: &str) -> bool {
-    if rest.is_empty() {
-        return false;
-    }
-    if rest.contains("..")
-        || rest.contains('%')
-        || rest.contains('\\')
-        || rest.contains('?')
-        || rest.contains('#')
-    {
-        return false;
-    }
-    rest == "/help" || rest.starts_with("/help/")
+    let path = match rest.split_once('#') {
+        Some((path, section)) => {
+            if section.is_empty()
+                || !section
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return false;
+            }
+            path
+        }
+        None => rest,
+    };
+    (path == "/help" || path.starts_with("/help/"))
+        && !path.contains("..")
+        && !path.contains(['%', '\\', '?'])
 }
 
 /// The static, redacted error message [`help_open`] returns on failure. It is
@@ -372,8 +378,8 @@ pub(crate) fn origin_prefix(url: &str) -> &str {
 /// static redacted message before any window is touched — and when the window
 /// already exists, the validated page navigates it via [`help_navigate_url`]
 /// before focusing. The navigation guard blocks every non-app-local origin
-/// (and, since SPRINT-024 M2, confines navigable paths to `/` and
-/// `/help/...`), and the window holds ZERO capabilities AND no command
+/// (and, since SPRINT-024 M2, confines navigation to the help
+/// package), and the window holds ZERO capabilities AND no command
 /// grants (the capability file targets `main` only). Failures map to a
 /// static redacted message.
 #[tauri::command]

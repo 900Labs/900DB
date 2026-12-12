@@ -8,22 +8,24 @@ Use `Page Down` and `Page Up` to scroll while the panel has focus. Press `Tab` t
 
 ## What is recorded
 
-Activity records successful reads and reviewed writes that reach the SQLite adapter. Each successful Browse page adds its generated `SELECT`, including pages loaded after filtering, sorting or refreshing. These reads share the same 100 entries as Query, so paging through a large table can push older statements out of history. Each entry includes the statement kind and its outcome (`succeeded` or `failed`).
+Once a Query preview starts, Activity can save its exact SQL even if it fails or you cancel it. Avoid putting secrets in SQL. The entry appears when the preview finishes, fails or is cancelled. A preview that ends at a row or size limit can still succeed. If a later batch fails, Activity shows `failed` even if Query still displays rows from an earlier batch. Clearing the result or leaving the session can leave an unfinished preview without an entry.
+
+Each successful Browse page adds its generated `SELECT`, including pages loaded after filtering, sorting or refreshing. Reviewed writes that reach the SQLite adapter also share the same 100 entries, so paging through a large table can push older statements out of the list. Exports and schema lookups leave no entries.
 
 | Column | Meaning |
 |---|---|
 | Statement | The SQL submitted for the operation. Hover over the shortened text to see it in full. Assistive technology can also read the full text. |
 | Kind | `read`, `data write`, or `schema change` (from the native classifier) |
-| Outcome | `succeeded` or `failed` |
+| Outcome | `succeeded`, `failed`, or `cancelled` |
 | Time | Local time when the outcome was recorded |
 
-Declining a review, omitting a required typed verb, or submitting a read that fails leaves no entry. Canceling a write while it awaits confirmation or while SQLite prepares the statement also leaves no entry. Activity records the outcomes of other confirmed write attempts. For example, a write with `RETURNING` records `failed` because the adapter refuses it before it changes any rows. Activity stays on this machine.
+Statements rejected before a preview starts leave no entry. For writes, declining a review, omitting a required typed verb or cancelling before the adapter starts the statement also leaves no entry. Activity records the outcomes of other confirmed write attempts. For example, a write with `RETURNING` records `failed` because the adapter refuses it before it changes any rows. Activity stays on this machine.
 
 ## Bounds and control
 
 - The list keeps the **most recent 100 entries** locally. Adding a new entry and evicting the oldest happen in the same transaction.
 - Activity and the Settings entry count refresh when opened, when a Query operation finishes, when a Browse page loads or when history is cleared. No background polling runs.
-- **Clear** (`activity.clear_history`) is reachable from the panel's Clear button, the Settings dialog's Clear-all button, the Query menu, and the command palette. The panel and Settings buttons ask a small inline confirmation ("Clear all activity?") first. `Escape` or Cancel aborts with nothing cleared. The Query menu and palette entries clear immediately with a transient status message. Clearing removes only this local list. It touches no database content.
-- If the local metadata store could not be opened (for example, an unreadable data directory), history is unavailable: sessions and queries are unaffected, and the panel states that instead of showing a fake empty list.
+- **Clear** (`activity.clear_history`) is reachable from the panel's Clear button, the Settings dialog's Clear-all button, the Query menu, and the command palette. The panel and Settings buttons ask for inline confirmation first. `Escape` or Cancel keeps the entries. The Query menu and palette entries clear immediately with a transient status message. Clearing removes the local list and keeps earlier Query previews out of it without interrupting them or changing database content.
+- History is best effort. A failure to save an entry leaves the database operation unaffected. If the local metadata store could not be opened, the panel reports that Activity is unavailable.
 
 See [Settings](settings.md) for the same clear action with the live entry count, and [Query workbench](query-workbench.md) for how drafts restore without ever executing.

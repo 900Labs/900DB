@@ -123,7 +123,7 @@
       {:else}
         <p>Entries kept locally: {entryCount}.</p>
       {/if}
-      <p>The most recent 100 executed statements are kept locally.</p>
+      <p>Activity keeps up to 100 entries locally.</p>
       {#if confirmClear}
         <p class="confirm" role="alert">
           Clear all activity?
@@ -139,12 +139,12 @@
 
     <section aria-label="Storage">
       <h4>Storage</h4>
-      <p>All 900DB data stays on this machine. Nothing is sent anywhere.</p>
+      <p>Drafts and Activity can contain SQL. Exports go to the folder you choose.</p>
     </section>
 
     <section aria-label="Drafts">
       <h4>Drafts</h4>
-      <p>Your query draft is restored on startup and never executed automatically.</p>
+      <p>A saved draft reopens on startup without running.</p>
     </section>
 
     <div class="actions">

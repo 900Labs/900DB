@@ -104,7 +104,7 @@ export type Preference = [string, string];
 export interface HistoryEntry {
   sql: string;
   kind: string; // "read" | "data_write" | "schema_change"
-  outcome: string; // "succeeded" | "failed"
+  outcome: string; // "succeeded" | "failed" | "cancelled"
   executed_at: number;
 }
 
@@ -155,8 +155,8 @@ export async function executeQuery(sessionId: string, sql: string): Promise<Quer
   return invoke<QueryResult>("execute_query", { sessionId, sql });
 }
 
-export async function startQuery(sessionId: string, sql: string): Promise<QueryResult> {
-  return invoke<QueryResult>("start_query", { sessionId, sql });
+export async function startQuery(sessionId: string, sql: string, previewId: number): Promise<QueryResult> {
+  return invoke<QueryResult>("start_query", { sessionId, sql, previewId });
 }
 
 export async function nextBatch(sessionId: string, token: string): Promise<QueryResult> {
@@ -196,8 +196,8 @@ export async function browsePage(
   });
 }
 
-export async function cancelOperation(sessionId: string): Promise<void> {
-  return invoke("cancel_operation", { sessionId });
+export async function cancelOperation(sessionId: string, previewId?: number): Promise<void> {
+  return invoke("cancel_operation", { sessionId, previewId });
 }
 
 // Export the result of a read-only query. SPRINT-024 H2: there is no path

@@ -6,9 +6,9 @@
 
 - Opening and querying a local SQLite file.
 - Restoring the local query draft without executing it.
-- Viewing the last 100 executed statements in Activity, and clearing that list.
+- Viewing up to 100 saved [Activity](../user-guide/activity-history.md) entries and clearing the list.
 - Settings as it exists today: activity count/cap/clear, a local-storage sentence, and the draft sentence. There is no theme, locale, or low-resource editor.
-- Viewing installed help after `make help-embed`. Keyboard reference, privacy, and diagnostics pages are planned.
+- Viewing installed help after `make help-embed`. The package includes [keyboard shortcuts](../user-guide/keyboard-accessibility.md) and [data handling](../reference/data-handling.md).
 
 A remote database naturally requires a route to that database. “Offline” does not mean remote data is cached or available without the server.
 
@@ -20,7 +20,7 @@ When a remote connection is lost, 900DB will preserve tabs and drafts, mark resu
 
 The documentation ships as a static offline site built from the tracked `docs/` tree with a pinned, hash-locked toolchain (`make docs`). After the strict build, an automated verification (`scripts/verify-offline-docs.py`, re-runnable via `make docs-verify`) fails the build if any page references a remote script, stylesheet, font, image, or any other asset outside the package; search works from a bundled local index, not a search service. Building the package requires the pinned toolchain setup only; the build itself performs no network access.
 
-Opening this offline help inside the 900DB application works in development builds: `make help-embed` builds the package and embeds it into the application assets, and the `help.open_local` command (Help menu → "Open local help", `F1`) opens it in a separate application window that loads only those bundled local assets. Navigation to any non-app origin is blocked by design. When the package is not embedded, the command is disabled with the reason "Help package is not installed." Integration into packaged release builds is planned for a later milestone and is not shipped yet.
+Opening this offline help inside the 900DB application works in development builds: `make help-embed` builds the package and embeds it into the application assets, and the `help.open_local` command (Help menu → "Open local help", `F1`) opens it in a separate application window that loads only those bundled local assets. Within help, a link such as [Filter rows](../user-guide/browse-data.md#filter-rows) opens the relevant section. The window blocks external navigation. When the package is not embedded, the command is disabled with the reason "Help package is not installed." Integration into packaged release builds is planned for a later milestone and is not shipped yet.
 
 ## Online actions
 

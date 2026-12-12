@@ -9,7 +9,7 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Direct connection / open file | MVP | MVP | Dev builds (native open dialog) | MVP |
 | Verified TLS/client certificate | MVP | MVP | N/A | MVP |
 | SSH tunnel | Post | Post | N/A | Post |
-| Lazy object discovery | MVP | MVP | Dev builds (names on connect; columns on expand) | MVP |
+| Lazy object discovery | MVP | MVP | Dev builds (user tables and views on connect, columns on expand) | MVP |
 | Structure/native definition inspection | MVP | MVP | Dev builds (tables/views/columns) | MVP where authoritative |
 | Table/document browse | MVP | MVP | Dev builds (up to 100 rows or an estimated 512 KiB per page, bound filter/sort, unstable offset) | MVP |
 | Native SQL workbench | MVP | MVP | Dev builds | N/A |
@@ -36,11 +36,11 @@ The rows below are shell features of the SQLite development build. They are not 
 | Command palette (`Mod+K`) | Dev builds over the SQLite shell. |
 | Target-specific context menus | Dev builds on navigator objects and result cells. |
 | Session mode toggle + elevation/leave | Dev builds, SQLite only. |
-| Local activity history + clear | Dev builds (last 100 executed statements). |
+| Local activity history + clear | Dev builds (up to 100 saved entries, including terminal Query outcomes). |
 | Settings dialog | Dev builds (activity count/cap/clear, local-storage sentence, draft sentence). |
 | Draft restore on startup | Dev builds (never auto-run). |
 
-At release time this page will be generated or checked against a committed machine-readable capability manifest and the engine fixture results. Unsupported controls remain discoverable with an explanation; they do not silently disappear or approximate another engine.
+At release time this page will be generated or checked against a committed machine-readable capability manifest and the engine fixture results. Today, disabled commands have reasons. Planned commands are hidden.
 
 The installed in-app offline help (Help menu → **Open local help**, `F1`) opens the embedded offline documentation package in a separate window (`make help-embed`). When the package is not embedded the command is disabled with the reason "Help package is not installed."
 
@@ -50,4 +50,4 @@ Target-specific context menus cover two targets. Navigator objects: **Open objec
 
 The reviewed write flow is implemented for SQLite: sessions start read-only; the Database menu, the palette, and the status-bar mode toggle can elevate a session (`db.request_change_session`) or return it to safe mode (`db.leave_change_session`), with an operating-system confirmation dialog for elevation. Run is review-first: read queries execute directly; a single data-write/schema-change statement opens a modal review dialog showing the exact statement, engine, classification, destructive warning, autocommit note, and (for destructive statements) a typed primary verb, followed by a second native confirmation dialog; admin, unrecognized, and multi-statement input is refused with nothing executed. Classification, elevation, byte-exact confirmation, and the typed verb are enforced natively (see [Schema inspection and safety](../user-guide/schema-safety.md)).
 
-Local persistence stays on this machine: executed statements are recorded in a capped, clearable history (the Activity panel lists them with kind/outcome; engine-failed reads record nothing), the query draft is saved after you pause typing and restored on startup as unexecuted text, and Settings shows the live entry count with the local-only statements. See [Activity and history](../user-guide/activity-history.md) and [Settings](../user-guide/settings.md).
+[Activity](../user-guide/activity-history.md) records the final outcome of each completed Query preview, including a failure after earlier rows arrived. A preview stopped at its size limit can succeed. Saving history and drafts depends on local storage. Saved drafts reopen without running. [Settings](../user-guide/settings.md) shows the entry count and lets you clear the list.

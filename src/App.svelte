@@ -78,9 +78,6 @@
 
   let session = $state<SessionInfo | null>(null);
   let selected = $state<ObjectInfo | null>(null);
-  let queryActive = $state(false);
-  let browseActive = $state(false);
-  let hasActiveOperation = $derived(queryActive || browseActive);
   let connecting = $state(false);
   let disconnecting = $state(false);
   let changingMode = $state(false);
@@ -153,12 +150,15 @@
   let overlayOpen = $derived(paletteOpen || settingsOpen || inspectorTarget !== null ||
     discardConfirmOpen || contextMenu !== null);
 
-  let availabilityContext = $derived({
+  let availabilityContext = $derived.by(() => ({
     connected: session !== null,
-    hasActiveOperation,
+    hasActiveOperation: (queryPanel?.operationActive() ?? false) || (browsePanel?.operationActive() ?? false),
+    sessionClosing: disconnecting,
+    queryReady: queryPanel !== null,
     helpInstalled,
     hasSelectedObject: selected !== null,
     hasBrowseTab: browseTarget !== null && workspaceTab === "browse",
+    browsePosition: browsePanel?.pagePosition(),
     copyTargetAvailable: gridCellFocus || selected !== null,
     contextMenuTargetAvailable: contextTargetRegion === "tree" || gridCellFocus,
     hasQueryResult: queryResultPresent,
@@ -166,7 +166,7 @@
     workspaceTab,
     sessionMode:
       session === null ? undefined : session.read_only ? ("read-only" as const) : ("read-write" as const),
-  });
+  }));
 
   // The single context menu's items, rebuilt from the shared evaluator.
   // Target gating can only further disable (never enable): the grid menu
@@ -237,8 +237,6 @@
     cachedObjects = [];
     browseTarget = null;
     workspaceTab = "query";
-    queryActive = false;
-    browseActive = false;
     changingMode = false;
     queryCellActive = false;
     browseCellActive = false;
@@ -337,12 +335,23 @@
     switchTab("query");
   }
 
+  function cancelCurrentOperation(): void {
+    if (!availability("query.cancel", availabilityContext).enabled) return;
+    if (queryPanel?.operationActive()) void queryPanel.cancel();
+    else void browsePanel?.cancel();
+  }
+
   function runCurrentQuery(): void {
-    if (queryPanel === null || disconnecting) return;
+    const panel = queryPanel;
+    if (panel === null || !availability("query.run_current", availabilityContext).enabled) return;
     const fromBrowse = workspaceTab === "browse";
     revealQueryWorkspace();
-    if (fromBrowse) queueMicrotask(() => queryPanel?.focusEditor());
-    void queryPanel.run();
+    if (fromBrowse) {
+      queueMicrotask(() => {
+        if (workspaceTab === "query" && queryPanel === panel) panel.focusEditor();
+      });
+    }
+    void panel.run();
   }
 
   function onStatementExecuted(): void {
@@ -714,7 +723,7 @@
         runCurrentQuery();
         break;
       case "query.cancel":
-        void queryPanel?.cancel();
+        cancelCurrentOperation();
         break;
       case "query.clear_result":
         queryPanel?.clearResult();
@@ -910,7 +919,7 @@
     ) {
       if (menuBar?.isOpen?.() === true) return;
       event.preventDefault();
-      void queryPanel?.cancel();
+      cancelCurrentOperation();
     } else if (
       (event.metaKey || event.ctrlKey) &&
       event.shiftKey &&
@@ -1142,7 +1151,9 @@
                   onRequestChangeSession={() => void changeMode(true)}
                   onReviewOpen={prepareReview}
                   selectedObject={selected}
-                  onOperationChange={(active) => (queryActive = active)}
+                  commandContext={availabilityContext}
+                  onRun={runCurrentQuery}
+                  onCancel={cancelCurrentOperation}
                   {onDraftChange}
                   {onDraftUsed}
                   onOperationStatus={announceQueryStatus}
@@ -1161,7 +1172,7 @@
                   sessionClosing={disconnecting}
                   {isCurrentSession}
                   object={browseTarget}
-                  onOperationChange={(active) => (browseActive = active)}
+                  commandContext={availabilityContext}
                   {onStatementExecuted}
                   onCellFocusChange={(active) => (browseCellActive = active)}
                   onCellContextMenu={onGridContextMenu}

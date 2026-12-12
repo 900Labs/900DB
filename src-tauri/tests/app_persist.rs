@@ -42,7 +42,7 @@ mod app;
 #[path = "support/review.rs"]
 mod review;
 
-use app::{Confirmation, Db900App, HistoryRecord};
+use app::{Confirmation, Db900App, ExportFormat, ExportOutcome, HistoryRecord};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -120,6 +120,317 @@ fn history_sqls(app: &Db900App) -> Vec<String> {
         .into_iter()
         .map(|r| r.sql)
         .collect()
+}
+
+fn assert_preview_history(app: &Db900App, expected: &[(&str, &str)]) {
+    let rows = app.list_history(100).unwrap();
+    assert!(rows.iter().all(|row| row.kind == "read"));
+    let actual: Vec<_> = rows
+        .iter()
+        .map(|row| (row.sql.as_str(), row.outcome.as_str()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+const PAGED_SQL: &str = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL
+    SELECT n+1 FROM seq WHERE n<102) SELECT n FROM seq";
+
+#[test]
+fn history_records_a_failed_later_preview_batch_once() {
+    let dir = TempDir::new("preview_late_error");
+    let file = dir.path().join("preview.sqlite");
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT);
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<102)
+             INSERT INTO items SELECT n, CASE WHEN n=102 THEN printf('%065537d', n)
+                                              ELSE 'ok' END FROM seq;",
+        )
+        .unwrap();
+    let workspace = dir.path().join("workspace");
+    let target = dir.path().join("result.ndjson");
+    let app = Db900App::with_hooks_and_meta_dir(
+        Arc::new(move |_| Some(target.clone())),
+        Arc::new(|_| false),
+        &workspace,
+    );
+    let sid = app
+        .connect_sqlite(file.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let export = app
+        .export_query(&sid, "SELECT id FROM items", ExportFormat::Ndjson)
+        .unwrap();
+    assert!(matches!(export, ExportOutcome::Completed { .. }));
+    assert_preview_history(&app, &[]);
+
+    let sql = "SELECT label FROM items ORDER BY id";
+    let first = app.start_query(&sid, sql).unwrap();
+    assert_eq!(first.rows.len(), 100);
+    assert_preview_history(&app, &[]);
+    let token = first.next_token.unwrap();
+    let error = app.next_batch(&sid, &token).unwrap_err();
+    assert!(error.to_string().contains("[limit.cell_string]"));
+    assert!(!error.to_string().contains(sql));
+    assert_preview_history(&app, &[(sql, "failed")]);
+    assert!(app.next_batch(&sid, &token).is_err());
+    app.close_session(&sid).unwrap();
+    drop(app);
+
+    let reopened = app_with_meta(&workspace);
+    assert_preview_history(&reopened, &[(sql, "failed")]);
+}
+
+#[test]
+fn history_records_first_preview_failures_and_terminal_truncation() {
+    let dir = TempDir::new("preview_terminal");
+    let app = app_with_meta(dir.path());
+    let sid = app.connect_sqlite(":memory:").unwrap().session_id;
+    for sql in ["DROP TABLE items", "SELECT 1; SELECT 2"] {
+        assert!(app.start_query(&sid, sql).is_err());
+    }
+    assert_preview_history(&app, &[]);
+
+    let invalid = "SELECT n FROM missing_table";
+    assert!(app.start_query(&sid, invalid).is_err());
+    assert_preview_history(&app, &[(invalid, "failed")]);
+
+    let limited = PAGED_SQL.replace("n<102", "n<1001");
+    let mut batch = app.start_query(&sid, &limited).unwrap();
+    for _ in 1..10 {
+        assert_eq!(batch.rows.len(), 100);
+        assert_preview_history(&app, &[(invalid, "failed")]);
+        batch = app
+            .next_batch(&sid, batch.next_token.as_deref().unwrap())
+            .unwrap();
+    }
+    assert_eq!(batch.rows.len(), 100);
+    assert!(batch.truncated);
+    assert!(batch.next_token.is_none());
+    assert_preview_history(&app, &[(&limited, "succeeded"), (invalid, "failed")]);
+}
+
+#[test]
+fn history_uses_one_terminal_outcome_across_stale_tokens_and_cancel() {
+    let dir = TempDir::new("preview_tokens");
+    let app = app_with_meta(dir.path());
+    let first = app.connect_sqlite(":memory:").unwrap().session_id;
+    let second = app.connect_sqlite(":memory:").unwrap().session_id;
+    let stale = app
+        .start_query(&first, PAGED_SQL)
+        .unwrap()
+        .next_token
+        .unwrap();
+    let other = app
+        .start_preview(&second, PAGED_SQL, Some(11))
+        .unwrap()
+        .next_token
+        .unwrap();
+    let current = app
+        .start_query(&first, PAGED_SQL)
+        .unwrap()
+        .next_token
+        .unwrap();
+    assert!(app.next_batch(&first, &stale).is_err());
+    assert!(app.next_batch(&first, &other).is_err());
+    assert_preview_history(&app, &[]);
+
+    let terminal = app.next_batch(&first, &current).unwrap();
+    assert_eq!(terminal.rows.len(), 2);
+    assert!(!terminal.truncated);
+    assert!(terminal.next_token.is_none());
+    assert!(app.next_batch(&first, &current).is_err());
+    assert_preview_history(&app, &[(PAGED_SQL, "succeeded")]);
+
+    app.cancel_matching(&second, Some(11)).unwrap();
+    app.cancel_matching(&second, Some(11)).unwrap();
+    assert!(app.next_batch(&second, &other).is_err());
+    let abandoned = app
+        .start_preview(&second, PAGED_SQL, Some(12))
+        .unwrap()
+        .next_token
+        .unwrap();
+    app.cancel_matching(&second, Some(11)).unwrap();
+    app.close_session(&second).unwrap();
+    assert!(app.next_batch(&second, &abandoned).is_err());
+    assert_preview_history(&app, &[(PAGED_SQL, "cancelled"), (PAGED_SQL, "succeeded")]);
+}
+
+#[test]
+fn late_browse_cancel_cannot_record_a_discarded_query_as_cancelled() {
+    let dir = TempDir::new("browse_cancel");
+    let file = dir.path().join("sample.sqlite");
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY); INSERT INTO items VALUES (42);")
+        .unwrap();
+    let app = app_with_meta(&dir.path().join("workspace"));
+    let sid = app
+        .connect_sqlite(file.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    // Clear result stops future pulls without sending a native command.
+    let first = app.start_preview(&sid, PAGED_SQL, Some(42)).unwrap();
+    assert!(first.next_token.is_some());
+    let page = app
+        .browse_page(
+            &sid,
+            app::BrowsePageRequest {
+                object_name: "items".into(),
+                filter_column: None,
+                filter_value: None,
+                sort_column: None,
+                sort_direction: None,
+                page: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    let before = app.list_history(10).unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(before[0].sql.contains("items"));
+    assert_eq!(before[0].outcome, "succeeded");
+
+    // Browse completed just before the cancellation reached the core.
+    app.cancel_operation(&sid).unwrap();
+    assert_eq!(app.list_history(10).unwrap(), before);
+}
+
+#[test]
+fn old_cancel_cannot_consume_a_replacement_preview_even_with_identical_sql() {
+    let dir = TempDir::new("preview_identity");
+    let app = app_with_meta(dir.path());
+    let sid = app.connect_sqlite(":memory:").unwrap().session_id;
+    app.start_preview(&sid, PAGED_SQL, Some(1)).unwrap();
+    let token = app
+        .start_preview(&sid, PAGED_SQL, Some(2))
+        .unwrap()
+        .next_token
+        .unwrap();
+    app.cancel_matching(&sid, Some(1)).unwrap();
+    app.cancel_operation(&sid).unwrap();
+    assert_preview_history(&app, &[]);
+    assert_eq!(app.next_batch(&sid, &token).unwrap().rows.len(), 2);
+    assert_preview_history(&app, &[(PAGED_SQL, "succeeded")]);
+}
+
+#[test]
+fn history_does_not_restore_a_preview_cleared_between_batches() {
+    let dir = TempDir::new("preview_clear");
+    let app = app_with_meta(dir.path());
+    let first = app.connect_sqlite(":memory:").unwrap().session_id;
+    let second = app.connect_sqlite(":memory:").unwrap().session_id;
+    app.execute_query(&first, "SELECT 1").unwrap();
+    let completes = app
+        .start_query(&first, PAGED_SQL)
+        .unwrap()
+        .next_token
+        .unwrap();
+    let cancelled = app
+        .start_preview(&second, PAGED_SQL, Some(11))
+        .unwrap()
+        .next_token
+        .unwrap();
+    assert_preview_history(&app, &[("SELECT 1", "succeeded")]);
+    app.clear_history().unwrap();
+    let terminal = app.next_batch(&first, &completes).unwrap();
+    assert_eq!(terminal.rows.len(), 2);
+    app.cancel_matching(&second, Some(11)).unwrap();
+    assert!(app.next_batch(&second, &cancelled).is_err());
+    assert_preview_history(&app, &[]);
+    app.start_query(&first, "SELECT 2").unwrap();
+    assert_preview_history(&app, &[("SELECT 2", "succeeded")]);
+}
+
+#[test]
+fn history_resolves_an_interrupted_preview_once_and_respects_concurrent_clear() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let dir = TempDir::new("preview_interrupt");
+    let app = app_with_meta(dir.path());
+    let sid = app.connect_sqlite(":memory:").unwrap().session_id;
+    let timeout = Duration::from_secs(10);
+    for clear in [false, true] {
+        let token = app
+            .start_preview(&sid, PAGED_SQL, Some(19))
+            .unwrap()
+            .next_token
+            .unwrap();
+        let (entered, waiting) = channel();
+        let (release, proceed) = channel();
+        let mut proceed = Some(proceed);
+        app.inspect_test_connection(&sid, |connection, _| {
+            connection
+                .progress_handler(
+                    1,
+                    Some(move || {
+                        if let Some(proceed) = proceed.take() {
+                            let _ = entered.send(());
+                            let _ = proceed.recv_timeout(timeout);
+                        }
+                        false
+                    }),
+                )
+                .unwrap();
+        });
+        std::thread::scope(|scope| {
+            let pull = scope.spawn(|| app.next_batch(&sid, &token));
+            waiting
+                .recv_timeout(timeout)
+                .expect("SQLite began the second pull");
+            if clear {
+                app.clear_history().unwrap();
+            }
+            app.cancel_matching(&sid, Some(19)).unwrap();
+            app.cancel_matching(&sid, Some(19)).unwrap();
+            release.send(()).unwrap();
+            let error = pull.join().unwrap().unwrap_err().to_string();
+            assert!(error.contains("[sqlite.interrupt]"), "{error}");
+        });
+        assert!(app.next_batch(&sid, &token).is_err());
+        if clear {
+            assert_preview_history(&app, &[]);
+        } else {
+            assert_preview_history(&app, &[(PAGED_SQL, "cancelled")]);
+        }
+    }
+}
+
+#[test]
+fn history_records_schema_drift_on_a_later_preview_batch_as_failed() {
+    let dir = TempDir::new("preview_schema_drift");
+    let file = dir.path().join("preview.sqlite");
+    let writer = Connection::open(&file).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE items(id INTEGER PRIMARY KEY);
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<102)
+             INSERT INTO items SELECT n FROM seq;",
+        )
+        .unwrap();
+    let app = app_with_meta(&dir.path().join("workspace"));
+    let sid = app
+        .connect_sqlite(file.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let sql = "SELECT * FROM items ORDER BY id";
+    let first = app.start_query(&sid, sql).unwrap();
+    assert_eq!(first.rows.len(), 100);
+    assert_eq!(first.columns, ["id"]);
+    assert_preview_history(&app, &[]);
+    writer
+        .execute_batch("ALTER TABLE items ADD COLUMN label TEXT")
+        .unwrap();
+    let updated = app.describe_object(&sid, "items").unwrap();
+    assert_eq!(updated.columns.len(), 2);
+
+    let error = app
+        .next_batch(&sid, &first.next_token.unwrap())
+        .unwrap_err();
+    assert!(error.to_string().contains("result columns changed"));
+    assert_preview_history(&app, &[(sql, "failed")]);
 }
 
 // ---------------------------------------------------------------------------

@@ -190,6 +190,15 @@ describe("availability — fail-closed", () => {
     expect(s.reason).toBeTruthy();
   });
 
+  it("disables both export actions while busy and all execution actions while closing", () => {
+    for (const id of ["file.export_scope", "data.export_scope"]) {
+      expect(availability(id, connectedBusy).enabled).toBe(false);
+      expect(availability(id, { ...connectedIdle, sessionClosing: true }).enabled).toBe(false);
+    }
+    expect(availability("query.cancel", { ...connectedBusy, sessionClosing: true }).enabled).toBe(false);
+    expect(availability("query.run_current", { ...connectedIdle, sessionClosing: true }).enabled).toBe(false);
+  });
+
   it("query.cancel is disabled without an active operation", () => {
     const s = availability("query.cancel", connectedIdle);
     expect(s.enabled).toBe(false);
@@ -210,6 +219,13 @@ describe("availability — fail-closed", () => {
   it("query.run_current is enabled when connected and idle", () => {
     const s = availability("query.run_current", connectedIdle);
     expect(s.enabled).toBe(true);
+  });
+
+  it("query.run_current is disabled while the session is closing", () => {
+    expect(availability("query.run_current", { ...connectedIdle, sessionClosing: true })).toEqual({
+      enabled: false,
+      reason: "The session is closing.",
+    });
   });
 
   it("implemented local-only commands are enabled regardless of connection", () => {
@@ -338,7 +354,7 @@ describe("implemented allowlist", () => {
   it("every implemented id is enabled in at least one realistic context", () => {
     const contexts: AvailabilityContext[] = [
       { connected: false, hasActiveOperation: false, helpInstalled: true, hasSelectedObject: false, copyTargetAvailable: true, contextMenuTargetAvailable: false },
-      { connected: true, hasActiveOperation: false, helpInstalled: true, hasSelectedObject: true, copyTargetAvailable: true, contextMenuTargetAvailable: true, hasBrowseTab: true, hasQueryResult: true, resultsCellFocused: true },
+      { connected: true, hasActiveOperation: false, helpInstalled: true, hasSelectedObject: true, copyTargetAvailable: true, contextMenuTargetAvailable: true, hasBrowseTab: true, browsePosition: { previous: true, next: true }, hasQueryResult: true, resultsCellFocused: true },
       { connected: true, hasActiveOperation: true, helpInstalled: true, hasSelectedObject: true, copyTargetAvailable: true, contextMenuTargetAvailable: true, hasQueryResult: true, resultsCellFocused: true },
       {
         connected: true,
@@ -502,13 +518,41 @@ describe("context availability fields (SPRINT-022)", () => {
     );
   });
 
-  it("browse paging commands need an open browse tab", () => {
-    expect(
-      availability("data.next_page", ctx({ connected: true, hasBrowseTab: true })).enabled,
-    ).toBe(true);
-    expect(availability("data.next_page", ctx({ connected: true })).reason).toBe(
-      "Open a browse tab first.",
-    );
+  it("browse paging is available only in the visible Browse tab and within page bounds", () => {
+    const activeBrowse = ctx({ connected: true, hasBrowseTab: true });
+    const first = { ...activeBrowse, browsePosition: { previous: false, next: true } };
+    const middle = { ...activeBrowse, browsePosition: { previous: true, next: true } };
+    const last = { ...activeBrowse, browsePosition: { previous: true, next: false } };
+    const hiddenBrowse = { ...middle, hasBrowseTab: false };
+
+    expect(availability("data.previous_page", first).reason).toBe("There is no previous page.");
+    expect(availability("data.next_page", first).enabled).toBe(true);
+    expect(availability("data.previous_page", middle).enabled).toBe(true);
+    expect(availability("data.next_page", middle).enabled).toBe(true);
+    expect(availability("data.previous_page", last).enabled).toBe(true);
+    expect(availability("data.next_page", last).reason).toBe("There is no next page.");
+    expect(availability("data.next_page", activeBrowse).enabled).toBe(false);
+    expect(availability("data.next_page", hiddenBrowse).reason).toBe("Open a browse tab first.");
+  });
+
+  it("busy and closing sessions disable Browse page loads while retaining focus commands", () => {
+    const activeBrowse = ctx({
+      connected: true,
+      hasBrowseTab: true,
+      browsePosition: { previous: true, next: true },
+    });
+    const busy = { ...activeBrowse, hasActiveOperation: true };
+    const closing = { ...activeBrowse, sessionClosing: true };
+
+    for (const id of ["data.refresh_page", "data.reset_view", "data.next_page", "data.previous_page"]) {
+      expect(availability(id, activeBrowse).enabled).toBe(true);
+      expect(availability(id, busy).reason).toBe("Another operation is using this session.");
+      expect(availability(id, closing).reason).toBe("The session is closing.");
+    }
+    for (const id of ["data.filter", "data.sort"]) {
+      expect(availability(id, busy).enabled).toBe(true);
+      expect(availability(id, closing).enabled).toBe(true);
+    }
   });
 
   it("the four context-slice commands joined the implemented allowlist", () => {

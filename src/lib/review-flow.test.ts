@@ -256,7 +256,7 @@ describe("Run is review-first (native classifier routes everything)", () => {
     expect(ipc.reviewStatement).toHaveBeenCalledTimes(1);
     expect(ipc.reviewStatement).toHaveBeenCalledWith(RO_SESSION.session_id, sql);
     expect(ipc.startQuery).toHaveBeenCalledTimes(1);
-    expect(ipc.startQuery).toHaveBeenCalledWith(RO_SESSION.session_id, sql);
+    expect(ipc.startQuery).toHaveBeenCalledWith(RO_SESSION.session_id, sql, expect.any(Number));
     expect(ipc.nextBatch).not.toHaveBeenCalled();
     expect(ipc.executeQuery).not.toHaveBeenCalled();
     expect(
@@ -783,7 +783,7 @@ describe("replacing the active database", () => {
 
     ipc.reviewStatement.mockResolvedValueOnce(READ_REVIEW);
     await clickRun();
-    expect(ipc.startQuery).toHaveBeenCalledExactlyOnceWith(REPLACEMENT.session_id, SQL);
+    expect(ipc.startQuery).toHaveBeenCalledExactlyOnceWith(REPLACEMENT.session_id, SQL, expect.any(Number));
   });
 
   it("drops the old preview reply before it can populate the grid or pull another batch", async () => {
@@ -793,7 +793,7 @@ describe("replacing the active database", () => {
     ipc.startQuery.mockReturnValueOnce(batch.promise);
     await typeSql(SQL);
     await clickRun();
-    expect(ipc.startQuery).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, SQL);
+    expect(ipc.startQuery).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, SQL, expect.any(Number));
 
     ipc.connectSqlite.mockResolvedValueOnce({ status: "connected", session: REPLACEMENT });
     ipc.closeSession.mockResolvedValueOnce(undefined);
@@ -826,7 +826,7 @@ describe("replacing the active database", () => {
     ipc.reviewStatement.mockResolvedValueOnce(READ_REVIEW);
     await typeSql(SQL);
     await clickRun();
-    expect(ipc.startQuery).toHaveBeenCalledExactlyOnceWith(REPLACEMENT.session_id, SQL);
+    expect(ipc.startQuery).toHaveBeenCalledExactlyOnceWith(REPLACEMENT.session_id, SQL, expect.any(Number));
   });
 });
 

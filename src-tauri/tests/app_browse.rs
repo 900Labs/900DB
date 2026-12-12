@@ -104,6 +104,38 @@ fn ids(page: &app::BrowsePage) -> Vec<u64> {
 }
 
 #[test]
+fn discovered_sqlite_prefixed_table_and_view_can_be_browsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sqliteSales (id INTEGER PRIMARY KEY AUTOINCREMENT);
+         INSERT INTO sqliteSales(id) VALUES (41), (42);
+         CREATE VIEW SQLiteReport AS SELECT id FROM sqliteSales WHERE id > 41;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let app = Db900App::new();
+    let sid = &app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    let catalog = app.discover(sid).unwrap();
+    assert!(!catalog.truncated);
+    assert_eq!(catalog.objects.len(), 2);
+    for object in catalog.objects {
+        let expected = match object.name.as_str() {
+            "sqliteSales" => vec![41, 42],
+            "SQLiteReport" => vec![42],
+            other => panic!("unexpected object {other}"),
+        };
+        let page = app.browse_page(sid, sorted(&object.name, 0)).unwrap();
+        assert_eq!(ids(&page), expected);
+    }
+}
+
+#[test]
 fn wide_pages_keep_every_id_forward_backward_and_after_switching_views() {
     let (_dir, path) = wide_table();
     let app = Db900App::new();

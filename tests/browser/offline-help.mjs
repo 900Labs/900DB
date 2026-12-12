@@ -52,6 +52,14 @@ test("offline help renders every page and searches the local index", async (t) =
     "SELECT id, name, quantity FROM items ORDER BY id LIMIT 3;",
     "1,Item 001,2\n2,Item 002,4\n3,Item 003,6",
   ]);
+  await page.getByRole("link", { name: "Filter rows", exact: true }).click();
+  await page.waitForURL(origin + "/user-guide/browse-data/#filter-rows");
+  const section = page.locator("h2#filter-rows");
+  assert.equal((await section.innerText()).trim(), "Filter rows");
+  await page.waitForFunction(() => {
+    const rect = document.getElementById("filter-rows")?.getBoundingClientRect();
+    return rect && rect.top >= 0 && rect.bottom <= window.innerHeight;
+  });
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });

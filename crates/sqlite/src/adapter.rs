@@ -309,7 +309,7 @@ impl EngineAdapter for SqliteAdapter {
             .prepare(
                 "SELECT name, type \
                  FROM sqlite_master \
-                 WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' \
+                 WHERE type IN ('table','view') AND substr(name, 1, 7) COLLATE NOCASE != 'sqlite_' \
                  ORDER BY name",
             )
             .map_err(error::normalize)?;

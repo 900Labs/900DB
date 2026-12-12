@@ -217,12 +217,12 @@ describe("Settings dialog: ARIA + honest content, nothing fake", () => {
     expect(labels).toEqual(["Activity", "Storage", "Drafts"]);
 
     expect(el.textContent).toContain("Entries kept locally: 2.");
-    expect(el.textContent).toContain("The most recent 100 executed statements are kept locally.");
+    expect(el.textContent).toContain("Activity keeps up to 100 entries locally.");
     expect(el.textContent).toContain(
-      "All 900DB data stays on this machine. Nothing is sent anywhere.",
+      "Drafts and Activity can contain SQL. Exports go to the folder you choose.",
     );
     expect(el.textContent).toContain(
-      "Your query draft is restored on startup and never executed automatically.",
+      "A saved draft reopens on startup without running.",
     );
     expect(ipc.listHistory).toHaveBeenCalledWith(100);
   });

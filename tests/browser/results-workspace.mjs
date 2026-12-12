@@ -14,7 +14,7 @@ after(async () => {
 
 const firstValue = "x".repeat(159) + "😀" + "é".repeat(5000);
 
-async function connectedPage(t, connect = true) {
+async function connectedPage(t, connect = true, delayDraft = false) {
   const page = await browser.newPage({ viewport: { width: 1024, height: 700 } });
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
@@ -30,7 +30,7 @@ async function connectedPage(t, connect = true) {
     }
     return route.fulfill({ status: 404, body: "" });
   });
-  await page.addInitScript((text) => {
+  await page.addInitScript(({ text, delayDraft }) => {
     const columns = Array.from({ length: 90 }, (_, i) => "column_" + i);
     const object = { name: "items", kind: "table", columns: [] };
     const rows = Array.from({ length: 240 }, (_, r) =>
@@ -68,6 +68,7 @@ async function connectedPage(t, connect = true) {
               session: { session_id: "fixture", engine: "sqlite", read_only: true },
             };
           case "load_draft":
+            if (delayDraft) await new Promise((resolve) => { window.releaseDraft = resolve; });
             return "SELECT * FROM items";
           case "save_draft":
             return;
@@ -114,7 +115,7 @@ async function connectedPage(t, connect = true) {
         }
       },
     };
-  }, firstValue);
+  }, { text: firstValue, delayDraft });
   await page.goto("https://renderer.invalid");
   await page.getByText("Open a SQLite file (Mod+O). New sessions start read-only.").waitFor();
   if (!connect) return page;
@@ -184,6 +185,131 @@ test("clearing a visible preview discards an in-flight reply", async (t) => {
   assert.equal(await page.locator("textarea.sql").inputValue(), "SELECT * FROM items");
 });
 
+test("Browse cancellation works while the editor is waiting for its draft", async (t) => {
+  const page = await connectedPage(t, false, true);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.cancels = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "browse_page") {
+        await new Promise((resolve) => { window.finishPage = resolve; });
+      }
+      if (command === "cancel_operation") {
+        window.cancels++;
+        window.finishPage();
+        return;
+      }
+      return base(command, args);
+    };
+  });
+  await page.keyboard.press("Control+o");
+  await page.getByRole("treeitem").first().press("Enter");
+  await page.waitForFunction(() => typeof window.finishPage === "function");
+  assert.equal(await page.locator("textarea.sql").count(), 0);
+  await page.keyboard.press("Control+.");
+  await page.waitForFunction(() => window.cancels === 1);
+  await page.getByRole("gridcell").first().waitFor();
+  const run = (await menu(page, "Query")).getByRole("menuitem", { name: /^Run current/ });
+  assert.equal(await run.getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.releaseDraft());
+  await page.getByRole("tab", { name: "Query", exact: true }).click();
+  await page.locator("textarea.sql").waitFor();
+  assert.ok(await page.getByRole("button", { name: "Run", exact: true }).isEnabled());
+});
+
+for (const prerequisite of ["review_statement", "describe_object"]) {
+  test("Cancel prevents a late " + prerequisite + " reply from starting a read", async (t) => {
+    const page = await connectedPage(t);
+    await page.evaluate((prerequisite) => {
+      const base = window.__TAURI_INTERNALS__.invoke;
+      window.actions = [];
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === prerequisite && !window.releasePrerequisite) {
+          await new Promise((resolve) => { window.releasePrerequisite = resolve; });
+        }
+        if (["start_query", "browse_page", "cancel_operation"].includes(command)) {
+          window.actions.push(command);
+        }
+        return base(command, args);
+      };
+    }, prerequisite);
+    const query = prerequisite === "review_statement";
+    const run = page.getByRole("button", { name: "Run", exact: true });
+    if (query) await run.click();
+    else await page.getByRole("treeitem").first().press("Enter");
+    await page.waitForFunction(() => typeof window.releasePrerequisite === "function");
+    if (query) await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    else await page.keyboard.press("Control+.");
+    await page.evaluate(() => window.releasePrerequisite());
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.actions), []);
+    assert.equal(await page.getByRole("grid").count(), 0);
+
+    // Only the explicit retry may start a read.
+    if (query) await run.click();
+    else await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await page.getByRole("gridcell").first().waitFor();
+    assert.deepEqual(await page.evaluate(() => window.actions), [query ? "start_query" : "browse_page"]);
+  });
+}
+
+for (const timing of ["between pulls", "during a pull"]) {
+  test("Activity shows cancellation after Clear result when it settles " + timing, async (t) => {
+    const page = await connectedPage(t);
+    await page.evaluate((timing) => {
+      const base = window.__TAURI_INTERNALS__.invoke;
+      const history = [];
+      const record = () => history.push({
+        sql: "SELECT * FROM items", kind: "read", outcome: "cancelled", executed_at: 1,
+      });
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === "list_history") return [...history];
+        if (command === "start_query") window.previewId = args.previewId;
+        if (command === "next_batch") {
+          await new Promise((resolve, reject) => {
+            window.rejectPull = () => {
+              if (timing === "during a pull") record();
+              reject(new Error("No remaining batch"));
+            };
+          });
+        }
+        if (command === "cancel_operation") {
+          window.cancelId = args.previewId;
+          await new Promise((resolve) => { window.finishCancel = resolve; });
+          if (timing === "between pulls") record();
+          return;
+        }
+        return base(command, args);
+      };
+    }, timing);
+    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    const activity = page.getByRole("region", { name: "Activity" });
+    await activity.getByText("No activity yet.").waitFor();
+    const grid = await openGrid(page, "Query");
+    await page.waitForFunction(() => typeof window.rejectPull === "function");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.waitForFunction(() => typeof window.finishCancel === "function");
+    assert.ok(await page.evaluate(() => Number.isSafeInteger(window.previewId) && window.cancelId === window.previewId));
+    await (await menu(page, "Query")).getByRole("menuitem", { name: /^Clear result/ }).press("Enter");
+    await grid.waitFor({ state: "hidden" });
+    await page.evaluate(() => window.finishCancel());
+    const entry = activity.getByRole("listitem").filter({ hasText: "SELECT * FROM items" });
+    if (timing === "between pulls") {
+      await entry.getByText("cancelled", { exact: true }).waitFor();
+    } else {
+      await settle(page);
+      assert.equal(await entry.count(), 0);
+    }
+    await page.evaluate(() => window.rejectPull());
+    await entry.getByText("cancelled", { exact: true }).waitFor();
+    await settle(page);
+    assert.equal(await grid.count(), 0);
+    assert.equal(await activity.getByRole("listitem").count(), 1);
+    assert.equal(await page.locator(".query-panel [role=alert]").count(), 0);
+  });
+}
+
 test("an older Browse page cannot replace the selected table", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {
@@ -191,11 +317,10 @@ test("an older Browse page cannot replace the selected table", async (t) => {
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
       if (cmd !== "browse_page") return base(cmd, args);
       const name = args.request.object_name;
-      if (name === "items") {
-        await new Promise((resolve) => {
-          window.releaseOldPage = resolve;
-        });
-      }
+      await new Promise((resolve) => {
+        if (name === "items") window.releaseOldPage = resolve;
+        else window.releaseNewPage = resolve;
+      });
       return {
         ...(await base(cmd, args)),
         object_name: name,
@@ -209,11 +334,15 @@ test("an older Browse page cannot replace the selected table", async (t) => {
   await page.getByRole("treeitem").first().press("ArrowDown");
   assert.equal(await page.locator('[role="treeitem"]:focus .objname').textContent(), "other_table");
   await page.keyboard.press("Enter");
-  const cell = page.getByRole("gridcell", { name: "other_table", exact: true });
-  await cell.waitFor();
+  await page.waitForFunction(() => typeof window.releaseNewPage === "function");
   await page.evaluate(() => window.releaseOldPage());
   await settle(page);
-  assert.equal(await cell.count(), 1);
+  const run = (await menu(page, "Query")).getByRole("menuitem", { name: /^Run current/ });
+  assert.equal(await run.getAttribute("aria-disabled"), "true");
+  await page.evaluate(() => window.releaseNewPage());
+  const cell = page.getByRole("gridcell", { name: "other_table", exact: true });
+  await cell.waitFor();
+  assert.equal(await run.getAttribute("aria-disabled"), "false");
 });
 
 for (const timing of ["classification pending", "review visible"]) {
@@ -579,6 +708,165 @@ async function menu(page, name) {
   await page.getByRole("menubar").getByRole("menuitem", { name, exact: true }).click();
   return page.getByRole("menu");
 }
+
+async function paletteCommand(page, label) {
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox", { name: /Search commands/ }).fill(label);
+  return page.getByRole("option", { name: new RegExp("^" + label) });
+}
+
+test("Browse toolbar, menu and palette share pager bounds and focus an enabled filter", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.pageRequests = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "describe_object") {
+        return { name: "items", kind: "table", columns: [{ name: "name", type_affinity: "TEXT" }] };
+      }
+      if (command !== "browse_page") return base(command, args);
+      const index = args.request.page;
+      window.pageRequests.push(index);
+      return {
+        ...(await base(command, args)),
+        columns: ["name"],
+        rows: [[{ kind: "text", value: "Page result " + index }]],
+        page: index,
+        truncated: index === 0,
+      };
+    };
+  });
+
+  const previous = page.getByRole("button", { name: "Previous", exact: true });
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  const filterColumn = page.getByRole("combobox", { name: "Filter column" });
+  const filterValue = page.getByRole("textbox", { name: "Filter value" });
+  await openGrid(page, "Browse");
+  assert.ok(await filterValue.isDisabled());
+  await (await menu(page, "Data")).getByRole("menuitem", { name: /^Filter…/ }).press("Enter");
+  assert.ok(await filterColumn.evaluate((el) => el === document.activeElement));
+  await filterColumn.selectOption("name");
+  await (await paletteCommand(page, "Filter…")).click();
+  assert.ok(await filterValue.isEnabled());
+  assert.ok(await filterValue.evaluate((el) => el === document.activeElement));
+  assert.deepEqual(await page.evaluate(() => window.pageRequests), [0], "focus commands do not reload");
+
+  assert.ok(await previous.isDisabled());
+  assert.ok(await next.isEnabled());
+  const earlier = await paletteCommand(page, "Previous page");
+  assert.equal(await earlier.getAttribute("aria-disabled"), "true");
+  assert.match(await earlier.textContent(), /There is no previous page/);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  const firstMenu = await menu(page, "Data");
+  const firstPrevious = firstMenu.getByRole("menuitem", { name: /^Previous page/ });
+  assert.equal(await firstPrevious.getAttribute("aria-disabled"), "true");
+  await firstPrevious.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.pageRequests), [0]);
+  await firstMenu.getByRole("menuitem", { name: /^Next page/ }).press("Enter");
+  await page.getByText("Page 2", { exact: true }).waitFor();
+
+  assert.ok(await previous.isEnabled());
+  assert.ok(await next.isDisabled());
+  const lastMenu = await menu(page, "Data");
+  assert.equal(await lastMenu.getByRole("menuitem", { name: /^Previous page/ }).getAttribute("aria-disabled"), "false");
+  const lastNext = lastMenu.getByRole("menuitem", { name: /^Next page/ });
+  assert.equal(await lastNext.getAttribute("aria-disabled"), "true");
+  assert.match(await lastNext.textContent(), /There is no next page/);
+  await lastNext.press("Enter");
+  await page.keyboard.press("Escape");
+  const later = await paletteCommand(page, "Next page");
+  assert.equal(await later.getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await page.evaluate(() => window.pageRequests), [0, 1]);
+
+  await (await paletteCommand(page, "Previous page")).click();
+  await page.getByText("Page 1", { exact: true }).waitFor();
+  await next.click();
+  await page.getByText("Page 2", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.pageRequests), [0, 1, 0, 1]);
+});
+
+test("pending Browse blocks Run on both tabs until the page arrives", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.reviewCount = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "review_statement") {
+        window.reviewCount++;
+        await new Promise((resolve) => { window.releaseReview = resolve; });
+      }
+      if (command !== "browse_page") return base(command, args);
+      const index = args.request.page;
+      if (index === 1) {
+        await new Promise((resolve) => { window.releaseNextPage = resolve; });
+      }
+      return { ...(await base(command, args)), page: index, truncated: index === 0 };
+    };
+  });
+  const browseTab = page.getByRole("tab", { name: "Browse", exact: true });
+  const queryTab = page.getByRole("tab", { name: "Query", exact: true });
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await openGrid(page, "Browse");
+  await next.click();
+  await page.waitForFunction(() => typeof window.releaseNextPage === "function");
+
+  const data = await menu(page, "Data");
+  for (const label of ["Next page", "Refresh page", "Reset view"]) {
+    assert.equal(await data.getByRole("menuitem", { name: new RegExp(label) }).getAttribute("aria-disabled"), "true");
+  }
+  assert.equal(await data.getByRole("menuitem", { name: /^Filter…/ }).getAttribute("aria-disabled"), "false");
+  await page.keyboard.press("Escape");
+  const query = await menu(page, "Query");
+  const runMenu = query.getByRole("menuitem", { name: /^Run current/ });
+  assert.equal(await runMenu.getAttribute("aria-disabled"), "true");
+  await runMenu.press("Enter");
+  await page.keyboard.press("Escape");
+  const runPalette = await paletteCommand(page, "Run current");
+  assert.equal(await runPalette.getAttribute("aria-disabled"), "true");
+  assert.match(await runPalette.textContent(), /Another operation is using this session/);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+
+  const sort = page.getByRole("combobox", { name: "Sort column" });
+  await sort.focus();
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Meta+Enter");
+  assert.equal(await browseTab.getAttribute("aria-selected"), "true");
+  assert.ok(await sort.evaluate((el) => el === document.activeElement));
+  await queryTab.click();
+  assert.ok(await run.isDisabled());
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+  const exportButton = page.getByRole("button", { name: "Export query SQL", exact: true });
+  assert.ok(await cancel.isEnabled());
+  assert.ok(await exportButton.isDisabled());
+  await page.getByRole("textbox", { name: "SQL editor" }).press("Control+Enter");
+  assert.equal(await page.evaluate(() => window.reviewCount), 0);
+
+  await page.evaluate(() => window.releaseNextPage());
+  await page.waitForFunction(() => !document.querySelector(".query-panel button.primary").disabled);
+  assert.ok(await cancel.isDisabled());
+  assert.ok(await exportButton.isEnabled());
+  await browseTab.click();
+  await page.getByRole("combobox", { name: "Sort column" }).press("Control+Enter");
+  await page.waitForFunction(() => window.reviewCount === 1);
+  assert.equal(await queryTab.getAttribute("aria-selected"), "true");
+  assert.ok(await page.getByRole("textbox", { name: "SQL editor" }).evaluate((el) => el === document.activeElement));
+
+  // Query now owns the interactive lane even if Browse is visible.
+  await browseTab.click();
+  assert.ok(await page.getByRole("button", { name: "Previous", exact: true }).isDisabled());
+  assert.ok(await page.getByRole("button", { name: "Reset", exact: true }).isDisabled());
+  const busyRefresh = await paletteCommand(page, "Refresh page");
+  assert.equal(await busyRefresh.getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.releaseReview());
+  await page.waitForFunction(() => !document.querySelector(".pager button").disabled);
+  assert.ok(await page.getByRole("button", { name: "Previous", exact: true }).isEnabled());
+});
 
 test("active cell follows clicks, arrows and Shift+F10 across workspaces", async (t) => {
   const page = await connectedPage(t);

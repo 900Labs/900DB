@@ -32,6 +32,11 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- SQLite discovery includes tables and views such as `sqliteSales` while keeping the reserved `sqlite_` prefix hidden.
+- Links in installed help can open sections on another bundled page.
+- Browse paging and Run now share availability rules across controls, menus, the palette and shortcuts. Filter focuses an enabled field.
+- Activity records a single outcome when a Query preview ends, including failures on later batches.
+
 - SQLite Browse now continues from the last row shown when wide rows fill a page before 100 rows. A row too large to fit triggers an error with guidance to select fewer columns.
 
 - Ctrl+Home now reaches the first data cell in Query and Browse on macOS after switching tabs with a scrolled result.

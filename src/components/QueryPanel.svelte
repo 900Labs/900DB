@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { availability, type AvailabilityContext } from "../lib/menu-model";
   import { modalSurface, cycleDialog } from "../lib/modal";
   import { onDestroy } from "svelte";
   import type { ObjectInfo, StatementReview } from "../lib/ipc";
@@ -26,7 +27,9 @@
     onRequestChangeSession,
     onReviewOpen,
     selectedObject,
-    onOperationChange,
+    commandContext,
+    onRun,
+    onCancel,
     onDraftChange,
     onDraftUsed,
     onOperationStatus,
@@ -46,7 +49,9 @@
     onRequestChangeSession?: () => void;
     onReviewOpen?: () => boolean | void;
     selectedObject: ObjectInfo | null;
-    onOperationChange?: (active: boolean) => void;
+    commandContext: AvailabilityContext;
+    onRun: () => void;
+    onCancel: () => void;
     onDraftChange?: (text: string) => void;
     onDraftUsed?: () => void;
     onOperationStatus?: (sessionId: string, text: string) => void;
@@ -72,7 +77,10 @@
   let loading = $state(false);
   // Identity spans classification and every batch of this particular Run.
   // Clearing a read must never release the busy state of a write or export.
-  let previewRequest: symbol | null = null;
+  // The panel is keyed by session. Carry this ID across the IPC boundary
+  // so a delayed Cancel cannot terminate a replacement read.
+  let previewSequence = 0;
+  let previewRequest: { id: number; reviewing: boolean } | null = null;
   let cancelRequest: symbol | null = null;
 
   function setLoading(active: boolean): void {
@@ -222,11 +230,13 @@
     onResultChange?.(rows.length > 0 || resultColumns.length > 0);
   });
 
-  // Surface operation-active state to the parent so the menu availability
-  // mirror (query.cancel / query.run_current) can stay honest.
-  $effect(() => {
-    onOperationChange?.(loading);
-  });
+  let canRun = $derived(availability("query.run_current", commandContext).enabled);
+  let canCancel = $derived(availability("query.cancel", commandContext).enabled);
+  let canExport = $derived(availability("data.export_scope", commandContext).enabled);
+
+  export function operationActive(): boolean {
+    return loading;
+  }
 
   function toMessage(e: unknown): string {
     if (typeof e === "string") return e;
@@ -378,7 +388,7 @@
   async function runQuery() {
     const sid = sessionId;
     if (!isCurrent(sid) || sessionClosing || loading || reviewDialog !== null) return;
-    const request = Symbol();
+    const request = { id: ++previewSequence, reviewing: true };
     previewRequest = request;
     const current = () => previewRequest === request && isCurrent(sid) && !sessionClosing;
     const text = sql;
@@ -392,10 +402,11 @@
     try {
       const review = await reviewStatement(sid, text);
       if (!current()) return;
+      request.reviewing = false;
       if (review.class === "read_only") {
         startedRead = true;
         const preview = await pullPreview(
-          () => startQuery(sid, text),
+          () => startQuery(sid, text, request.id),
           (token) => nextBatch(sid, token),
           (partial) => {
             if (!receivedBatch) resultVersion++;
@@ -440,18 +451,30 @@
       if (current()) {
         previewRequest = null;
         setLoading(false);
-        if (startedRead) onStatementExecuted?.();
       }
+      // A late native outcome can reach Activity after Clear result. It
+      // must never restore the cleared grid or change a newer request.
+      if (startedRead && isCurrent(sid) && !sessionClosing) onStatementExecuted?.();
     }
   }
 
   async function cancelQuery() {
     const sid = sessionId;
-    if (!isCurrent(sid) || sessionClosing) return;
+    if (!isCurrent(sid) || !canCancel || !loading) return;
+    if (previewRequest?.reviewing) {
+      // Classification does not own a native operation. Ignore its reply
+      // without targeting any other work on this session.
+      invalidatePreview();
+      onOperationStatus?.(sid, "Query cancelled before execution.");
+      return;
+    }
     const request = Symbol();
     cancelRequest = request;
     try {
-      await cancelOperation(sid);
+      await cancelOperation(sid, previewRequest?.id);
+      // Cancelling between pulls can record the terminal outcome even when
+      // the renderer no longer owns the preview.
+      if (isCurrent(sid) && !sessionClosing) onStatementExecuted?.();
     } catch (e) {
       if (cancelRequest === request && isCurrent(sid) && !sessionClosing) error = toMessage(e);
     }
@@ -459,7 +482,7 @@
 
   async function doExport() {
     const sid = sessionId;
-    if (!isCurrent(sid) || sessionClosing || loading || reviewDialog !== null) return;
+    if (!isCurrent(sid) || !canExport || reviewDialog !== null) return;
     error = null;
     clearOperationStatus();
     setLoading(true);
@@ -580,10 +603,10 @@
       rows="6"
     ></textarea>
     <div class="actions">
-      <button type="button" class="primary" onclick={runQuery} disabled={loading || sessionClosing}>
+      <button type="button" class="primary" onclick={onRun} disabled={!canRun}>
         {loading ? "Running…" : "Run"}
       </button>
-      <button type="button" onclick={cancelQuery} disabled={!loading || sessionClosing}>
+      <button type="button" onclick={onCancel} disabled={!canCancel}>
         Cancel
       </button>
       <div class="export-group">
@@ -592,7 +615,7 @@
           <option value="Csv">CSV</option>
           <option value="Ndjson">NDJSON</option>
         </select>
-        <button type="button" onclick={doExport} disabled={loading || sessionClosing}>
+        <button type="button" onclick={doExport} disabled={!canExport}>
           Export query SQL
         </button>
       </div>

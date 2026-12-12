@@ -24,7 +24,7 @@
 | Zoom in / out / reset | Interface zoom. | Planned |
 | `Escape` | Dismiss the current transient UI when safe; it never silently cancels a query. | Today |
 
-Application shortcuts such as `Mod+Enter` and `Mod+O` still work while you type in the SQL editor. A modal dialog takes control of the keyboard until you close it.
+Application shortcuts such as `Mod+Enter` and `Mod+O` work in the SQL editor when the corresponding commands are enabled. While Browse is loading a page, `Mod+Enter` does nothing. A modal dialog takes control of the keyboard until you close it.
 
 Use Left and Right Arrow to move between menu titles. Press Down Arrow to open a menu and Escape to close it. Clicking or moving focus outside closes the menu. Before connecting, `F6` cycles between the menu bar and **Open SQLite Database**. The skip link also works on the opening screen.
 
@@ -93,7 +93,7 @@ The Activity panel is a labelled landmark, not a modal:
 - `Escape` does not close the panel. Close it with the status-bar **Activity** button (`aria-pressed`), the View menu item, or the palette.
 - The panel never covers the status strip or the banner.
 - While "Clear all activity?" is showing, `Escape` cancels that confirmation only.
-- The list refreshes after executed statements without polling. Rows expose the full statement text to assistive technology even when it is visually truncated.
+- The list refreshes when a Query preview settles or a Browse page loads, without polling. Rows expose the full statement text to assistive technology even when it is visually truncated.
 
 ## Settings dialog keyboard semantics
 

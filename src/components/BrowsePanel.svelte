@@ -1,17 +1,19 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { ObjectInfo } from "../lib/ipc";
-  import { browsePage, describeObject } from "../lib/ipc";
+  import { browsePage, cancelOperation, describeObject } from "../lib/ipc";
   import type { DbValue } from "../lib/dbvalue";
   import type { FocusedCell } from "../lib/results-grid";
   import ResultsGrid from "./ResultsGrid.svelte";
+  import { availability } from "../lib/menu-model";
+  import type { AvailabilityContext } from "../lib/menu-model";
 
   let {
     sessionId,
     sessionClosing,
     isCurrentSession,
     object,
-    onOperationChange,
+    commandContext,
     onStatementExecuted,
     onCellFocusChange,
     onCellContextMenu,
@@ -21,7 +23,7 @@
     isCurrentSession: (id: string) => boolean;
     object: ObjectInfo;
     onStatementExecuted?: () => void;
-    onOperationChange?: (active: boolean) => void;
+    commandContext: AvailabilityContext;
     onCellFocusChange?: (active: boolean) => void;
     onCellContextMenu?: (
       anchor: HTMLElement | null,
@@ -45,14 +47,44 @@
   let sortColumn = $state("");
   let sortDirection = $state("asc");
   let filterInput = $state<HTMLInputElement | null>(null);
+  let filterSelect = $state<HTMLSelectElement | null>(null);
   let sortSelect = $state<HTMLSelectElement | null>(null);
   let grid: ResultsGrid | null = $state(null);
   let generation = 0;
+  let describing = false;
+
+  let canLoadPage = $derived(availability("data.refresh_page", commandContext).enabled);
+  let canLoadPrevious = $derived(availability("data.previous_page", commandContext).enabled);
+  let canLoadNext = $derived(availability("data.next_page", commandContext).enabled);
 
   $effect(() => {
-    onOperationChange?.(loading);
     if (!hasPage) onCellFocusChange?.(false);
   });
+
+  export function operationActive(): boolean {
+    return loading;
+  }
+
+  export async function cancel(): Promise<void> {
+    if (!loading || sessionClosing || !isCurrentSession(sessionId)) return;
+    if (describing) {
+      // The metadata lookup has no interactive operation to interrupt.
+      // Invalidate its reply so it cannot start a page read afterward.
+      generation++;
+      loading = false;
+      return;
+    }
+    const request = generation;
+    try {
+      await cancelOperation(sessionId);
+    } catch (e) {
+      if (request === generation && loading && !sessionClosing) error = toMessage(e);
+    }
+  }
+
+  export function pagePosition(): NonNullable<AvailabilityContext["browsePosition"]> {
+    return { previous: page > 0, next: truncated };
+  }
 
   $effect.pre(() => {
     const sid = sessionId;
@@ -116,8 +148,9 @@
     loading = true;
     error = null;
     columnError = null;
+    describing = columns.length === 0;
     try {
-      if (columns.length === 0) {
+      if (describing) {
         try {
           const detailed = await describeObject(sid, name);
           if (!ownsReply()) return;
@@ -129,6 +162,7 @@
           columnError = toMessage(e);
         }
       }
+      describing = false;
       const result = await browsePage(sid, name, filter, value, sort, direction, nextPage);
       if (!ownsReply()) return;
       if (!Array.isArray(result.rows) || !Array.isArray(result.columns) ||
@@ -155,31 +189,34 @@
   }
 
   function applyView(): void {
+    if (!canLoadPage) return;
     void load(sessionId, object, 0);
   }
 
   export function refreshPage(): void {
+    if (!canLoadPage) return;
     void load(sessionId, object, page);
   }
 
   export function resetView(): void {
-    if (sessionClosing) return;
+    if (!canLoadPage) return;
     resetOptions();
     void load(sessionId, object, 0);
   }
 
   export function nextPage(): void {
-    if (!truncated || loading) return;
+    if (!canLoadNext) return;
     void load(sessionId, object, page + 1);
   }
 
   export function previousPage(): void {
-    if (page === 0 || loading) return;
+    if (!canLoadPrevious) return;
     void load(sessionId, object, page - 1);
   }
 
   export function focusFilter(): void {
-    filterInput?.focus();
+    if (filterInput && !filterInput.disabled) filterInput.focus();
+    else filterSelect?.focus();
   }
 
   export function focusSort(): void {
@@ -212,7 +249,7 @@
   <div class="toolbar">
     <label>
       Filter
-      <select bind:value={filterColumn} aria-label="Filter column">
+      <select bind:this={filterSelect} bind:value={filterColumn} aria-label="Filter column">
         <option value="">(none)</option>
         {#each columns as col (col.name)}
           <option value={col.name}>{col.name}</option>
@@ -240,20 +277,20 @@
       <option value="asc">Ascending</option>
       <option value="desc">Descending</option>
     </select>
-    <button type="button" class="primary" onclick={applyView} disabled={loading || sessionClosing}>
+    <button type="button" class="primary" onclick={applyView} disabled={!canLoadPage}>
       Apply
     </button>
-    <button type="button" onclick={resetView} disabled={loading || sessionClosing}>Reset</button>
+    <button type="button" onclick={resetView} disabled={!canLoadPage}>Reset</button>
     <span class="pager">
       <button
         type="button"
         onclick={previousPage}
-        disabled={loading || sessionClosing || page === 0}
+        disabled={!canLoadPrevious}
       >
         Previous
       </button>
       <span>Page {page + 1}</span>
-      <button type="button" onclick={nextPage} disabled={loading || sessionClosing || !truncated}>
+      <button type="button" onclick={nextPage} disabled={!canLoadNext}>
         Next
       </button>
     </span>

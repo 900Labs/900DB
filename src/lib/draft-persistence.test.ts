@@ -186,6 +186,7 @@ describe("draft restore on startup (CMD-010: visibly unexecuted)", () => {
     expect(ipc.startQuery).toHaveBeenCalledWith(
       RO_SESSION.session_id,
       "SELECT restored_draft_edited",
+      expect.any(Number),
     );
     expect(document.body.textContent).not.toContain("Draft restored. It has not been run.");
   });

@@ -272,6 +272,59 @@ fn discover_lists_tables_and_views() {
 }
 
 #[test]
+fn discover_preserves_sqlite_prefix_names_and_hides_internal_tables() {
+    let db = TempDb::new("sqlite_prefix", |conn| {
+        conn.execute_batch(
+            "CREATE TABLE sqliteSales (id INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO sqliteSales DEFAULT VALUES;
+             CREATE TABLE SQLiteMixed (id INTEGER);
+             CREATE VIEW sqliteView AS SELECT id FROM sqliteSales;
+             CREATE VIEW SQLiteMixedView AS SELECT id FROM SQLiteMixed;",
+        )
+        .expect("create prefix fixture");
+        let internal: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_sequence'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check internal table");
+        assert_eq!(internal, 1);
+    });
+    let conn = open_ro(&db);
+    let adapter = SqliteAdapter;
+    let objects = adapter.discover(&conn).expect("discover");
+    for (name, is_view) in [
+        ("sqliteSales", false),
+        ("SQLiteMixed", false),
+        ("sqliteView", true),
+        ("SQLiteMixedView", true),
+    ] {
+        let object = objects
+            .iter()
+            .find(|object| object.name == name)
+            .unwrap_or_else(|| panic!("missing {name}: {objects:?}"));
+        assert_eq!(
+            matches!(object.kind, db900db_connectors::ObjectKind::View),
+            is_view
+        );
+        let desc = adapter
+            .describe(&conn, object)
+            .expect("describe discovered object");
+        assert_eq!(
+            desc.columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ["id"]
+        );
+    }
+    assert!(!objects
+        .iter()
+        .any(|object| object.name.eq_ignore_ascii_case("sqlite_sequence")));
+}
+
+#[test]
 fn describe_columns_and_affinity() {
     let db = TempDb::new("describe", populate_standard);
     let conn = open_ro(&db);

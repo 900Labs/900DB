@@ -131,14 +131,16 @@ Every entry point resolves to one stable command id in the versioned native regi
 
 ### Data
 
+Filter and Sort move focus to the Browse controls. Choose **Apply** to load the results. The menu, palette and toolbar disable paging at the same boundaries.
+
 | Command id | Intent | Accelerator | Status |
 | --- | --- | --- | --- |
 | `data.browse` | Browse the selected object's rows/documents | - | Today |
 | `data.refresh_page` | Refresh the current result page | - | Today |
-| `data.filter` | Filter through the adapter-owned bound AST | - | Today |
-| `data.sort` | Sort through the adapter-owned bound AST | - | Today |
+| `data.filter` | Focus the filter column, or its value if a column is selected | - | Today |
+| `data.sort` | Focus the sort column selector | - | Today |
 | `data.reset_view` | Reset filter/sort/view state | - | Today |
-| `data.next_page` / `data.previous_page` | Page through results | - | Today |
+| `data.next_page` / `data.previous_page` | Move to an available page when idle | - | Today |
 | `data.inspect_value` | Inspect the focused cell in a modal | - | Today (this tree; not packaged) |
 | `data.copy_display` | Copy the value in display form | - | Today |
 | `data.copy_raw` | Copy the value in raw form | - | Today |

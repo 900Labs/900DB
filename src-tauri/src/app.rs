@@ -48,14 +48,15 @@
 //!   DEGRADES honestly: sessions and queries are unaffected and every
 //!   persistence method returns the distinct "local state unavailable"
 //!   refusal. Executed-statement history is recorded NATIVELY on the
-//!   execute paths (kind from the REAL classifier; refusals, review, and
-//!   pre-classification rejects record NOTHING) and is best-effort — an
+//!   execute paths (kind from the REAL classifier; reviews and requests
+//!   refused before execution admission record NOTHING) and is best-effort — an
 //!   append failure never fails the user's operation. There is NO API that
 //!   lets the renderer append history; restoring a draft never executes
 //!   anything (that UI is part 2b).
 //! - No async runtime, no tokio: interior mutability is plain `std::sync::Mutex`.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -389,6 +390,7 @@ struct ActiveOperation {
     generation: Generation,
     lane: OperationLane,
     write_revision: Option<u64>,
+    preview_id: Option<u64>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -469,8 +471,8 @@ struct PendingWriteReview {
     sql: String,
 }
 
-/// Keep at most one continuation per session. Starting another query or
-/// cancelling advances the generation even while a batch is executing.
+/// Keep at most one continuation per session. Its generation changes when
+/// the token is consumed or the preview is discarded.
 #[derive(Default)]
 struct PreviewState {
     generation: u64,
@@ -493,6 +495,9 @@ struct ActiveRead {
     sql: String,
     delivered: usize,
     bytes: usize,
+    column_signature: Option<u64>,
+    preview_id: Option<u64>,
+    history_epoch: u64,
 }
 
 /// The 900DB application core.
@@ -524,6 +529,9 @@ pub struct Db900App {
     /// process; a plain `Mutex` keeps the type `Send + Sync`. The store's
     /// lock is a LEAF: it is never held while acquiring another lock.
     meta: Mutex<Option<MetaStore>>,
+    /// Advances with a successful clear under the metadata lock. A preview
+    /// that began before the clear cannot write a new history entry afterward.
+    history_epoch: AtomicU64,
     /// session-id string -> typed id, so tests can observe supervisor state
     /// even after `close_session` removed the entry (test-only).
     #[cfg(test)]
@@ -690,6 +698,7 @@ impl Db900App {
             confirm,
             open_dialog,
             meta: Mutex::new(meta),
+            history_epoch: AtomicU64::new(0),
             #[cfg(test)]
             session_probe: Mutex::new(HashMap::new()),
         }
@@ -913,22 +922,35 @@ impl Db900App {
         let entry = self.session_entry(session_id)?;
         let operation = {
             let mut state = entry.activity();
-            let operation = self.start_read_operation(&entry, &mut state)?;
+            let operation = self.start_read_operation(&entry, &mut state, None)?;
             state.preview.reset();
             operation
         };
-        let result = self.run_read_batch(&entry, operation, sql, 0, &DEFAULT_LIMITS)?;
+        let result = self.run_registered(&entry, operation, |active| {
+            self.read_batch(&entry, active, sql, 0, &DEFAULT_LIMITS)
+        })?;
         // SPRINT-026: record the executed read NATIVELY (no exception for
         // `:memory:` sessions — every executed statement counts; local,
         // capped, clearable). Refused queries above recorded NOTHING. The
         // append is best-effort: it can never fail the user's query.
-        self.record_history(sql, HISTORY_KIND_READ, HISTORY_OUTCOME_SUCCEEDED);
+        self.record_history(sql, HISTORY_KIND_READ, HISTORY_OUTCOME_SUCCEEDED, None);
         Ok(result.into())
     }
 
     /// Start a preview pull: first 100-row (or byte-capped) batch of `sql`.
     /// Further rows come from [`Self::next_batch`]. Does not inject `LIMIT`.
     pub fn start_query(&self, session_id: &str, sql: &str) -> Result<QueryResult, AppError> {
+        self.start_preview(session_id, sql, None)
+    }
+
+    /// The caller's per-session ID correlates Cancel with a running or pending
+    /// preview. Only the native single-use token can advance it.
+    pub fn start_preview(
+        &self,
+        session_id: &str,
+        sql: &str,
+        preview_id: Option<u64>,
+    ) -> Result<QueryResult, AppError> {
         if sql.len() > DEFAULT_LIMITS.cell_string_max {
             return Err(AppError::new(
                 "query refused: statement text exceeds the bounded-input ceiling".to_string(),
@@ -944,19 +966,24 @@ impl Db900App {
         }
 
         let entry = self.session_entry(session_id)?;
-        let (operation, generation) = {
+        let (operation, generation, history_epoch) = {
             let mut state = entry.activity();
-            let operation = self.start_read_operation(&entry, &mut state)?;
-            (operation, state.preview.reset())
+            let operation = self.start_read_operation(&entry, &mut state, preview_id)?;
+            (
+                operation,
+                state.preview.reset(),
+                self.history_epoch.load(Ordering::Relaxed),
+            )
         };
         let read = ActiveRead {
             sql: sql.to_string(),
             delivered: 0,
             bytes: 0,
+            column_signature: None,
+            preview_id,
+            history_epoch,
         };
-        let result = self.pull_preview(&entry, operation, session_id, generation, read)?;
-        self.record_history(sql, HISTORY_KIND_READ, HISTORY_OUTCOME_SUCCEEDED);
-        Ok(result)
+        self.pull_preview(&entry, operation, session_id, generation, read)
     }
 
     /// Consume exactly the continuation issued for this session and batch.
@@ -976,7 +1003,12 @@ impl Db900App {
                     "stale preview request: the query has changed".into(),
                 ));
             }
-            let operation = self.start_read_operation(&entry, &mut state)?;
+            let preview_id = state
+                .preview
+                .pending
+                .as_ref()
+                .and_then(|read| read.preview_id);
+            let operation = self.start_read_operation(&entry, &mut state, preview_id)?;
             let read = state
                 .preview
                 .pending
@@ -1003,32 +1035,65 @@ impl Db900App {
             .batch_row_absolute
             .min(limits.preview_row_cap - read.delivered);
         limits.batch_byte_absolute = limits.batch_byte_absolute.min(remaining_bytes);
-        let batch =
-            self.run_read_batch(entry, operation, &read.sql, read.delivered as u64, &limits)?;
-        read.bytes += batch.envelope.estimated_encoded_bytes();
-        let mut result = QueryResult::from(batch);
-        read.delivered += result.rows.len();
-
-        // Only the adapter's extra-row probe establishes truncation. Landing
-        // exactly on a ceiling can also mean the result is complete.
-        // If a short batch was already given the entire remaining budget,
-        // its excluded row cannot fit. Never retry a zero-progress batch.
-        let byte_limited = remaining_bytes == limits.batch_byte_absolute
-            && result.rows.len() < limits.batch_row_absolute;
-        let can_continue = result.truncated
-            && !result.rows.is_empty()
-            && !byte_limited
-            && read.delivered < limits.preview_row_cap
-            && limits.preview_byte_cap.saturating_sub(read.bytes)
-                > Envelope::empty().estimated_encoded_bytes();
-        if can_continue {
-            let mut state = entry.activity();
-            if state.preview.generation == generation {
-                result.next_token = Some(state.preview.token(session_id));
-                state.preview.pending = Some(read);
+        let batch = self.read_batch(entry, &operation, &read.sql, read.delivered as u64, &limits);
+        let mut result = batch.and_then(|batch| {
+            // Pulls can re-run against a changed schema. Match the Query
+            // workspace's column check without retaining the column text.
+            if !batch.envelope.rows.is_empty() {
+                let mut hasher = DefaultHasher::new();
+                batch.columns.hash(&mut hasher);
+                let columns = hasher.finish();
+                if *read.column_signature.get_or_insert(columns) != columns {
+                    return Err(AppError::new(
+                        "Preview stopped because the result columns changed. Run again to refresh."
+                            .into(),
+                    ));
+                }
             }
+            read.bytes += batch.envelope.estimated_encoded_bytes();
+            read.delivered += batch.envelope.rows.len();
+            Ok(QueryResult::from(batch))
+        });
+        // Only the adapter's extra-row probe establishes truncation. A
+        // short batch with the entire remaining byte budget cannot fit its
+        // excluded row on another pull. Never retry a zero-progress batch.
+        let can_continue = result.as_ref().is_ok_and(|result| {
+            let byte_limited = remaining_bytes == limits.batch_byte_absolute
+                && result.rows.len() < limits.batch_row_absolute;
+            result.truncated
+                && !result.rows.is_empty()
+                && !byte_limited
+                && read.delivered < limits.preview_row_cap
+                && limits.preview_byte_cap.saturating_sub(read.bytes)
+                    > Envelope::empty().estimated_encoded_bytes()
+        });
+
+        let history = {
+            let mut state = entry.activity();
+            if operation.is_cancelled() && result.is_ok() {
+                result = Err(AppError::cancelled("query preview cancelled"));
+            }
+            // Settle the preview while it still owns the interactive lane.
+            // Close can invalidate this generation, but another query cannot
+            // take the lane between settling a batch and saving its token.
+            let history = match &mut result {
+                _ if state.preview.generation != generation => None,
+                Ok(result) if can_continue => {
+                    result.next_token = Some(state.preview.token(session_id));
+                    state.preview.pending = Some(read);
+                    None
+                }
+                Ok(_) => Some((read, HISTORY_OUTCOME_SUCCEEDED)),
+                Err(error) if error.cancelled => Some((read, HISTORY_OUTCOME_CANCELLED)),
+                Err(_) => Some((read, HISTORY_OUTCOME_FAILED)),
+            };
+            self.finish_registered(&mut state, &operation, &result);
+            history
+        };
+        if let Some((read, outcome)) = history {
+            self.record_preview_history(&read, outcome);
         }
-        Ok(result)
+        result
     }
 
     /// One generated browse page of up to 100 rows. Identifiers are adapter-quoted;
@@ -1113,32 +1178,58 @@ impl Db900App {
                 ))
             },
         )?;
-        self.record_history(&compiled_sql, HISTORY_KIND_READ, HISTORY_OUTCOME_SUCCEEDED);
+        self.record_history(
+            &compiled_sql,
+            HISTORY_KIND_READ,
+            HISTORY_OUTCOME_SUCCEEDED,
+            None,
+        );
         Ok(page_result)
     }
 
-    /// Request cancellation of a running operation on a session.
-    ///
-    /// Cancel the current interactive operation and invalidate any preview.
-    /// Setting the cooperative flag, notifying the supervisor and issuing
-    /// any interrupt all target the same registered operation. Metadata can
-    /// own the connection while the interactive operation is waiting.
+    /// Legacy session cancellation can interrupt an untagged operation and
+    /// discard an untagged continuation, without attributing it to a Query.
     pub fn cancel_operation(&self, session_id: &str) -> Result<(), AppError> {
+        self.cancel_matching(session_id, None)
+    }
+
+    /// A preview can be executing, between pulls, or already superseded.
+    /// Never apply its Cancel to a different preview or to a Browse read.
+    pub fn cancel_matching(
+        &self,
+        session_id: &str,
+        preview_id: Option<u64>,
+    ) -> Result<(), AppError> {
         let entry = self.session_entry(session_id)?;
-        let mut state = entry.activity();
-        state.connection()?;
-        if let Some(active) = &state.interactive {
-            if !active.cancel.swap(true, Ordering::AcqRel) {
-                let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
-                let _ = supervisor.cancel(entry.session, active.operation, active.generation);
-            }
-            if let Some((owner, interrupt)) = &state.sqlite_owner {
-                if *owner == active.operation {
-                    interrupt.interrupt();
+        let pending = {
+            let mut state = entry.activity();
+            state.connection()?;
+            if let Some(active) = state
+                .interactive
+                .as_ref()
+                .filter(|op| op.preview_id == preview_id)
+            {
+                if !active.cancel.swap(true, Ordering::AcqRel) {
+                    let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
+                    let _ = supervisor.cancel(entry.session, active.operation, active.generation);
                 }
+                if let Some((owner, interrupt)) = &state.sqlite_owner {
+                    if *owner == active.operation {
+                        interrupt.interrupt();
+                    }
+                }
+                return Ok(());
             }
+            state
+                .preview
+                .pending
+                .take_if(|read| read.preview_id == preview_id)
+        };
+        // A session-only Cancel can arrive after a different operation ended.
+        // Only a matching Query request confirms cancellation between pulls.
+        if let Some(read) = pending.filter(|read| read.preview_id.is_some()) {
+            self.record_preview_history(&read, HISTORY_OUTCOME_CANCELLED);
         }
-        state.preview.reset();
         Ok(())
     }
 
@@ -1263,21 +1354,19 @@ impl Db900App {
         closed.map_err(AppError::from)
     }
 
-    fn run_read_batch(
+    fn read_batch(
         &self,
         entry: &SessionEntry,
-        operation: ActiveOperation,
+        active: &ActiveOperation,
         sql: &str,
         skip: u64,
         limits: &Limits,
     ) -> Result<BatchResult, AppError> {
-        self.run_registered(entry, operation, |active| {
-            self.run_sqlite(entry, active, |conn| {
-                let mut request = ExecuteRequest::new(sql);
-                request.skip = skip;
-                SqliteAdapter::execute_cancellable(conn, &request, limits, || active.is_cancelled())
-                    .map_err(|e| sqlite_error("execute", e))
-            })
+        self.run_sqlite(entry, active, |conn| {
+            let mut request = ExecuteRequest::new(sql);
+            request.skip = skip;
+            SqliteAdapter::execute_cancellable(conn, &request, limits, || active.is_cancelled())
+                .map_err(|e| sqlite_error("execute", e))
         })
     }
 
@@ -1295,7 +1384,7 @@ impl Db900App {
         kind: OperationKind,
         run: impl FnOnce(&mut DbConnection, &ActiveOperation) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
-        let active = self.start_operation(entry, &mut entry.activity(), lane, kind)?;
+        let active = self.start_operation(entry, &mut entry.activity(), lane, kind, None)?;
         self.run_registered(entry, active, |active| {
             self.run_sqlite(entry, active, |conn| run(conn, active))
         })
@@ -1305,12 +1394,14 @@ impl Db900App {
         &self,
         entry: &SessionEntry,
         state: &mut SessionActivity,
+        preview_id: Option<u64>,
     ) -> Result<ActiveOperation, AppError> {
         self.start_operation(
             entry,
             state,
             OperationLane::Interactive,
             OperationKind::Read,
+            preview_id,
         )
     }
 
@@ -1320,6 +1411,7 @@ impl Db900App {
         state: &mut SessionActivity,
         lane: OperationLane,
         kind: OperationKind,
+        preview_id: Option<u64>,
     ) -> Result<ActiveOperation, AppError> {
         state.connection()?;
         let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
@@ -1330,6 +1422,7 @@ impl Db900App {
             operation,
             generation,
             lane,
+            preview_id,
             write_revision: kind.requires_write().then_some(state.mode_revision),
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -1348,7 +1441,16 @@ impl Db900App {
         run: impl FnOnce(&ActiveOperation) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
         let result = active.check_cancellation().and_then(|()| run(&active));
-        let mut state = entry.activity();
+        self.finish_registered(&mut entry.activity(), &active, &result);
+        result
+    }
+
+    fn finish_registered<T>(
+        &self,
+        state: &mut SessionActivity,
+        active: &ActiveOperation,
+        result: &Result<T, AppError>,
+    ) {
         let mut supervisor = self.supervisor.lock().expect("supervisor mutex poisoned");
         let operation = active.operation;
         match supervisor.operation_state(operation) {
@@ -1370,7 +1472,6 @@ impl Db900App {
             _ => {}
         }
         *state.lane(active.lane) = None;
-        result
     }
 
     fn run_sqlite<T>(
@@ -1822,7 +1923,7 @@ impl Db900App {
                         .to_owned(),
                 ));
             }
-            self.start_operation(&entry, &mut state, OperationLane::Interactive, kind)?
+            self.start_operation(&entry, &mut state, OperationLane::Interactive, kind, None)?
         };
         self.run_registered(&entry, operation, |active| {
             // (6) NATIVE user factor (H4): the dialog text carries the EXACT
@@ -1854,12 +1955,12 @@ impl Db900App {
             })?;
             let rows = match outcome {
                 Ok(rows) => {
-                    self.record_history(sql, history_kind, HISTORY_OUTCOME_SUCCEEDED);
+                    self.record_history(sql, history_kind, HISTORY_OUTCOME_SUCCEEDED, None);
                     rows
                 }
                 Err(e) => {
                     if e.label.as_str() != SqliteAdapter::CANCELLED_BEFORE_STEP {
-                        self.record_history(sql, history_kind, HISTORY_OUTCOME_FAILED);
+                        self.record_history(sql, history_kind, HISTORY_OUTCOME_FAILED, None);
                     }
                     return Err(sqlite_error("execute_mutation", e));
                 }
@@ -1914,13 +2015,31 @@ impl Db900App {
     // SPRINT-026 (M1 packet 9 part 2): local persistence surface.
     // ------------------------------------------------------------------
 
+    fn record_preview_history(&self, read: &ActiveRead, outcome: &'static str) {
+        self.record_history(
+            &read.sql,
+            HISTORY_KIND_READ,
+            outcome,
+            Some(read.history_epoch),
+        );
+    }
+
     /// Record one executed statement in local history (NATIVE only — no IPC
     /// command can append; the renderer can only list and clear). The meta
     /// lock is a LEAF lock, and the append is BEST-EFFORT: a failure (store
     /// absent, bounded-input refusal, or an I/O error) produces an honest
     /// stderr diagnostic and NEVER fails the user's operation.
-    fn record_history(&self, sql: &str, kind: &'static str, outcome: &'static str) {
+    fn record_history(
+        &self,
+        sql: &str,
+        kind: &'static str,
+        outcome: &'static str,
+        preview_epoch: Option<u64>,
+    ) {
         let mut meta = self.meta.lock().expect("meta store mutex poisoned");
+        if preview_epoch.is_some_and(|epoch| epoch != self.history_epoch.load(Ordering::Relaxed)) {
+            return;
+        }
         if let Some(store) = meta.as_mut() {
             if let Err(e) = store.append_history(sql, kind, outcome) {
                 eprintln!("900DB: history append failed (operation unaffected): {e}");
@@ -1990,7 +2109,11 @@ impl Db900App {
 
     /// Remove every history row (user-controllable).
     pub fn clear_history(&self) -> Result<(), AppError> {
-        self.with_meta_store(|store| store.clear_history())
+        self.with_meta_store(|store| {
+            store.clear_history()?;
+            self.history_epoch.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
     }
 
     /// The supervisor's session state for a session-id string (test
@@ -2087,9 +2210,9 @@ fn preview_pull_limits() -> Limits {
 const HISTORY_KIND_READ: &str = "read";
 const HISTORY_KIND_DATA_WRITE: &str = "data_write";
 const HISTORY_KIND_SCHEMA_CHANGE: &str = "schema_change";
-/// A confirmed mutation that reaches the adapter records its terminal outcome.
 const HISTORY_OUTCOME_SUCCEEDED: &str = "succeeded";
 const HISTORY_OUTCOME_FAILED: &str = "failed";
+const HISTORY_OUTCOME_CANCELLED: &str = "cancelled";
 
 /// Map an adapter [`ContractError`] into an [`AppError`] with an `op` context
 /// label. Surfaces the adapter's already-redacted `redacted_message`, never the

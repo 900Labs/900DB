@@ -362,7 +362,7 @@ describe("query workspace commands", () => {
     );
     await runQuery();
     key(document.body, ".", { metaKey: true });
-    expect(ipc.cancelOperation).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id);
+    expect(ipc.cancelOperation).toHaveBeenCalledExactlyOnceWith(RO_SESSION.session_id, ipc.startQuery.mock.calls[0][2]);
     await settle();
     expect(document.querySelector(".query-panel [role='alert']")?.textContent).toBe(
       "current cancel failure",

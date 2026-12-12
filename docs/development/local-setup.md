@@ -64,7 +64,7 @@ Run `make test-boundary` for the privacy regressions. They use local Git reposit
 
 ## Local data and permissions
 
-Only the main window can invoke the native database commands. File selection, export destinations and write confirmations use operating-system dialogs. The app keeps preferences, the query draft and up to 100 executed statements in a separate SQLite store in the application data directory. Removing the sample does not clear these records. If persistence is unavailable, you can still open a database and run queries. A request made before startup finishes may be refused. See [troubleshooting](../reference/troubleshooting.md).
+Only the main window can invoke the native database commands. File selection, export destinations and write confirmations use operating-system dialogs. The app keeps preferences, the query draft and up to 100 Activity entries in a separate SQLite store in the application data directory. Removing the sample does not clear these records. If persistence is unavailable, you can still open a database and run queries. A request made before startup finishes may be refused. See [troubleshooting](../reference/troubleshooting.md).
 
 ## Linux build dependencies
 

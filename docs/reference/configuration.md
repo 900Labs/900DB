@@ -6,9 +6,9 @@
 
 File → **Settings…** (or the command palette) opens a local-only dialog. Opening it does not connect and does not check for updates. Three sections:
 
-- **Activity:** live count of executed statements, the sentence "The most recent 100 executed statements are kept locally.", and **Clear all activity…**
-- **Storage:** "All 900DB data stays on this machine. Nothing is sent anywhere."
-- **Drafts:** "Your query draft is restored on startup and never executed automatically."
+- **Activity:** count of saved entries, the sentence "Activity keeps up to 100 entries locally.", and **Clear all activity…**
+- **Storage:** "Drafts and Activity can contain SQL. Exports go to the folder you choose."
+- **Drafts:** "A saved draft reopens on startup without running."
 
 There is no theme, locale, low-resource, TLS, or connection-profile editor in this dialog.
 

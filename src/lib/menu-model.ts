@@ -61,6 +61,8 @@ export type SessionMode = "read-only" | "read-write";
 export interface AvailabilityContext {
   connected: boolean;
   hasActiveOperation: boolean;
+  sessionClosing?: boolean;
+  queryReady?: boolean;
   /**
    * Whether the embedded offline help package is installed (probed once at
    * startup via a same-origin bundle fetch; cached). Gates `help.open_local`
@@ -78,6 +80,7 @@ export interface AvailabilityContext {
    * commands so they stay disabled on the query tab.
    */
   hasBrowseTab?: boolean;
+  browsePosition?: { previous: boolean; next: boolean };
   /**
    * Whether a copy target exists (a focused results-grid cell or a selected
    * object). Gates `edit.copy`.
@@ -118,11 +121,15 @@ export interface AvailabilityContext {
 
 const REASON_DISCONNECTED = "Connect to a database first.";
 const REASON_NO_OPERATION = "No active operation.";
+const REASON_BUSY = "Another operation is using this session.";
+const REASON_SESSION_CLOSING = "The session is closing.";
 const REASON_NOT_IMPLEMENTED = "Not available in this build.";
 const REASON_UNKNOWN = "Unknown command.";
 const REASON_HELP_NOT_INSTALLED = "Help package is not installed.";
 const REASON_NO_SELECTED_OBJECT = "Select an object first.";
 const REASON_NO_BROWSE_TAB = "Open a browse tab first.";
+const REASON_NO_PREVIOUS_PAGE = "There is no previous page.";
+const REASON_NO_NEXT_PAGE = "There is no next page.";
 const REASON_NO_COPY_TARGET = "No focused value to copy.";
 const REASON_NO_CONTEXT_TARGET = "Focus an object or result cell first.";
 const REASON_ALREADY_WRITE = "Write mode is already enabled for this session.";
@@ -411,10 +418,16 @@ export function availability(
     return disabled(REASON_NO_OPERATION);
   }
   if (
-    requirement.operation === "requiresIdle" &&
-    ctx.hasActiveOperation
+    ctx.queryReady === false &&
+    (commandId === "query.run_current" || commandId === "file.export_scope" || commandId === "data.export_scope")
   ) {
-    return disabled("Another operation is using this session.");
+    return disabled("The query editor is still loading.");
+  }
+  if ((commandId === "query.run_current" || commandId === "query.cancel") && ctx.sessionClosing) {
+    return disabled(REASON_SESSION_CLOSING);
+  }
+  if (requirement.operation === "requiresIdle" && ctx.hasActiveOperation) {
+    return disabled(REASON_BUSY);
   }
   // Session-mode gate (SPRINT-023c): elevation is offered only from a
   // read-only session and leaving only from a read-write session — honest
@@ -450,16 +463,23 @@ export function availability(
   ) {
     return disabled(REASON_NO_SELECTED_OBJECT);
   }
-  if (
-    (commandId === "data.refresh_page" ||
-      commandId === "data.filter" ||
-      commandId === "data.sort" ||
-      commandId === "data.reset_view" ||
-      commandId === "data.next_page" ||
-      commandId === "data.previous_page") &&
-    !ctx.hasBrowseTab
-  ) {
+  const loadsBrowsePage =
+    commandId === "data.refresh_page" ||
+    commandId === "data.reset_view" ||
+    commandId === "data.next_page" ||
+    commandId === "data.previous_page";
+  if ((loadsBrowsePage || commandId === "data.filter" || commandId === "data.sort") && !ctx.hasBrowseTab) {
     return disabled(REASON_NO_BROWSE_TAB);
+  }
+  if (loadsBrowsePage) {
+    if (ctx.sessionClosing) return disabled(REASON_SESSION_CLOSING);
+    if (ctx.hasActiveOperation) return disabled(REASON_BUSY);
+  }
+  if (commandId === "data.previous_page" && !ctx.browsePosition?.previous) {
+    return disabled(REASON_NO_PREVIOUS_PAGE);
+  }
+  if (commandId === "data.next_page" && !ctx.browsePosition?.next) {
+    return disabled(REASON_NO_NEXT_PAGE);
   }
   if (commandId === "edit.copy" && !ctx.copyTargetAvailable) {
     return disabled(REASON_NO_COPY_TARGET);
@@ -487,11 +507,10 @@ export function availability(
   ) {
     return disabled(REASON_NO_CELL);
   }
-  if (
-    (commandId === "file.export_scope" || commandId === "data.export_scope") &&
-    ctx.workspaceTab === "browse"
-  ) {
-    return disabled(REASON_EXPORT_BROWSE);
+  if (commandId === "file.export_scope" || commandId === "data.export_scope") {
+    if (ctx.workspaceTab === "browse") return disabled(REASON_EXPORT_BROWSE);
+    if (ctx.sessionClosing) return disabled(REASON_SESSION_CLOSING);
+    if (ctx.hasActiveOperation) return disabled(REASON_BUSY);
   }
   return enabled();
 }

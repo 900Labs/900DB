@@ -20,7 +20,7 @@ The browser suite runs axe-core locally on the opening screen, Query editor and 
 
 With Activity open, tests exercise forced colors and reduced motion at 512 × 350 and 256 × 175 CSS pixels and at 1024 × 700 with doubled root text. They check tab visibility, pointer target sizes and keyboard access to the last result cell. Test screen readers and native WebView zoom separately on each target platform.
 
-After `make docs`, run `node --test tests/browser/offline-help.mjs` to open each generated help page in Chromium and follow a local search result. This check serves files from the built site, blocks external requests and reports script errors.
+After `make docs`, run `node --test tests/browser/offline-help.mjs` to open each generated help page in Chromium, follow a local search result and check that the **Filter rows** link brings its heading into view. The native `help_window` suite also checks which origins, paths and section links the desktop window accepts. This check serves files from the built site, blocks external requests and reports script errors.
 
 ## macOS WebView page zoom
 
