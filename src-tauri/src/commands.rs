@@ -81,16 +81,16 @@
 //! never executes anything. When the store failed to open at startup, every
 //! command returns the distinct honest "local state unavailable" refusal.
 //!
-//! Query preview pulls are admitted by the native supervisor before SQLite
-//! work is dispatched. The WebView can deliver [`cancel_operation`] while a
-//! pull is queued or running. Other operation commands stay synchronous.
+//! Query preview pulls, Browse pages and exports reserve a native worker
+//! and an interactive lane before dispatch. The WebView can deliver
+//! [`cancel_operation`] while work is queued or running. Writes remain synchronous.
 
 use tauri::{AppHandle, State};
 
 use crate::app::{
     AppError, BrowsePage, BrowsePageRequest, ConnectOutcome, Db900App, DiscoverResult,
-    ExportFormat, ExportOutcome, HistoryRecord, MutationOutcome, ObjectInfo, PreparedPreview,
-    QueryResult, SessionInfo, StatementReview,
+    ExportFormat, ExportOutcome, HistoryRecord, MutationOutcome, ObjectInfo, QueryResult,
+    SessionInfo, StatementReview,
 };
 
 /// Open a SQLite database read-only and register a session for it.
@@ -150,7 +150,7 @@ pub async fn start_query(
     let preview = app
         .prepare_start_preview(&session_id, sql, preview_id)
         .map_err(app_error_to_string)?;
-    run_preview_on_worker(handle, preview).await
+    run_on_worker(handle, preview, Db900App::run_preview).await
 }
 
 /// Next preview batch for the single-use token returned by the prior batch.
@@ -164,31 +164,37 @@ pub async fn next_batch(
     let preview = app
         .prepare_next_batch(&session_id, &token)
         .map_err(app_error_to_string)?;
-    run_preview_on_worker(handle, preview).await
+    run_on_worker(handle, preview, Db900App::run_preview).await
 }
 
-async fn run_preview_on_worker(
+/// The prepared work owns its registration and worker slot. Move both
+/// into the blocking job so they survive a dropped IPC response future.
+async fn run_on_worker<P: Send + 'static, T: Send + 'static>(
     handle: AppHandle,
-    preview: PreparedPreview,
-) -> Result<QueryResult, String> {
+    prepared: P,
+    run: fn(&Db900App, P) -> Result<T, AppError>,
+) -> Result<T, String> {
     use tauri::Manager;
 
-    tauri::async_runtime::spawn_blocking(move || handle.state::<Db900App>().run_preview(preview))
+    tauri::async_runtime::spawn_blocking(move || run(&handle.state::<Db900App>(), prepared))
         .await
-        .map_err(|_| "query preview worker stopped; run the query again".to_owned())?
+        .map_err(|_| "operation worker stopped; check the result before trying again".to_owned())?
         .map_err(app_error_to_string)
 }
 
 /// One generated 100-row browse page (quoted identifiers, bound filter).
 #[tauri::command]
-pub fn browse_page(
+pub async fn browse_page(
+    handle: AppHandle,
     app: State<'_, Db900App>,
     session_id: String,
     request: BrowsePageRequest,
     request_id: u64,
 ) -> Result<BrowsePage, String> {
-    app.browse_page_for_request(&session_id, request, request_id)
-        .map_err(app_error_to_string)
+    let browse = app
+        .prepare_browse_page(&session_id, request, request_id)
+        .map_err(app_error_to_string)?;
+    run_on_worker(handle, browse, Db900App::run_browse_page).await
 }
 
 /// Cancel exactly one named Query preview or workbench request.
@@ -228,15 +234,18 @@ pub fn close_session(app: State<'_, Db900App>, session_id: String) -> Result<(),
 /// exported, on any session mode. The rows stream one at a time through the
 /// export writer. Only a completed temporary file replaces the destination.
 #[tauri::command]
-pub fn export_query(
+pub async fn export_query(
+    handle: AppHandle,
     app: State<'_, Db900App>,
     session_id: String,
     sql: String,
     format: ExportFormat,
     request_id: u64,
 ) -> Result<ExportOutcome, String> {
-    app.export_query_for_request(&session_id, &sql, format, request_id)
-        .map_err(app_error_to_string)
+    let export = app
+        .prepare_export_query(&session_id, sql, format, request_id)
+        .map_err(app_error_to_string)?;
+    run_on_worker(handle, export, Db900App::run_export_query).await
 }
 
 /// The label of the (single, bounded) installed-help window. Repeat

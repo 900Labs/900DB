@@ -265,10 +265,13 @@ describe("Browse page reply ownership", () => {
     await obsolete;
     await settle();
     expect(alertText()).toBe("current cancellation failed");
+    expect(panel.cancellationPending()).toBe(false);
 
     const late = panel.cancel();
+    expect(panel.cancellationPending()).toBe(true);
     object.current = table("labels", "value");
     await settle();
+    expect(panel.cancellationPending()).toBe(false);
     const replacementId = ipc.browsePage.mock.calls[1][7];
     expect(replacementId).toBe(firstId + 1);
     replacedPageCancel.reject(new Error("old page cancellation failed"));

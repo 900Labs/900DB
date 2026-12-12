@@ -219,6 +219,16 @@ test("clearing a visible preview discards an in-flight reply", async (t) => {
   assert.equal(await page.locator("textarea.sql").inputValue(), "SELECT * FROM items");
 });
 
+async function expectPendingCancel(page, operation) {
+  const pending = page.getByRole("status").filter({ hasText: operation + " cancellation requested." });
+  await pending.waitFor({ timeout: 2000 });
+  assert.ok(await pending.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+  }), operation + " cancellation must be visible in the viewport");
+  return pending;
+}
+
 test("Browse cancellation works while the editor is waiting for its draft", async (t) => {
   const page = await connectedPage(t, false, true);
   await page.evaluate(() => {
@@ -230,7 +240,6 @@ test("Browse cancellation works while the editor is waiting for its draft", asyn
       }
       if (command === "cancel_operation") {
         window.cancels++;
-        window.finishPage();
         return;
       }
       return base(command, args);
@@ -241,8 +250,14 @@ test("Browse cancellation works while the editor is waiting for its draft", asyn
   await page.waitForFunction(() => typeof window.finishPage === "function");
   assert.equal(await page.locator("textarea.sql").count(), 0);
   await page.keyboard.press("Control+.");
-  await page.waitForFunction(() => window.cancels === 1);
+  const pending = await expectPendingCancel(page, "Browse");
+  assert.equal(await page.evaluate(() => window.cancels), 1);
+  await page.getByText("Loading page…", { exact: true }).waitFor();
+  // The page can still win the race after Cancel has acknowledged the request.
+  await page.evaluate(() => window.finishPage());
   await page.getByRole("gridcell").first().waitFor();
+  assert.equal(await pending.count(), 0);
+  assert.equal(await page.getByRole("alert").count(), 0);
   const run = (await menu(page, "Query")).getByRole("menuitem", { name: /^Run current/ });
   assert.equal(await run.getAttribute("aria-disabled"), "true");
   await page.keyboard.press("Escape");
@@ -403,9 +418,11 @@ for (const visiblePane of ["Browse", "Query"]) {
     assert.deepEqual(await calls(), expected, "one Cancel must target only the visible read");
 
     const finishCancelledRead = async (command) => {
+      const pending = command === "browse_page" ? await expectPendingCancel(page, "Browse") : null;
       await page.evaluate((command) => {
         window.readReplies[command].reject("The operation was interrupted.");
       }, command);
+      if (pending) await pending.waitFor({ state: "hidden" });
     };
     const interruption = page.getByRole("alert").filter({ hasText: "The operation was interrupted." });
     await finishCancelledRead(browseFirst ? "browse_page" : "start_query");
@@ -488,13 +505,56 @@ for (const timing of ["between pulls", "during a pull"]) {
   });
 }
 
-test("Scoped Cancel and older Browse replies cannot replace the selected table", async (t) => {
+test("Browse can replace a pending description before a page starts", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {
     const base = window.__TAURI_INTERNALS__.invoke;
+    window.browseCalls = [];
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "describe_object") {
+        window.browseCalls.push([cmd, args.name]);
+        if (args.name === "items") {
+          await new Promise((resolve) => { window.releaseDescription = resolve; });
+        }
+        return { name: args.name, kind: "table", columns: [] };
+      }
+      if (cmd === "browse_page") {
+        const name = args.request.object_name;
+        window.browseCalls.push([cmd, name]);
+        return {
+          ...(await base(cmd, args)),
+          object_name: name,
+          columns: ["source"],
+          rows: [[{ kind: "text", value: name }]],
+        };
+      }
+      if (cmd === "cancel_operation") window.browseCalls.push([cmd, args]);
+      return base(cmd, args);
+    };
+  });
+  await page.getByRole("treeitem").first().press("Enter");
+  await page.waitForFunction(() => typeof window.releaseDescription === "function");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  const cell = page.getByRole("gridcell", { name: "other_table", exact: true });
+  await cell.waitFor();
+  await page.evaluate(() => window.releaseDescription());
+  await settle(page);
+  assert.ok(await cell.isVisible());
+  assert.deepEqual(await page.evaluate(() => window.browseCalls), [
+    ["describe_object", "items"], ["describe_object", "other_table"], ["browse_page", "other_table"],
+  ]);
+});
+
+test("Scoped Cancel keeps the active Browse page when another table is requested", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.descriptions = [];
     window.browseIds = [];
     window.browseCancels = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "describe_object") window.descriptions.push(args.name);
       if (cmd === "cancel_operation") {
         window.browseCancels.push(args);
         return new Promise((_, reject) => { window.failOldCancel = reject; });
@@ -516,19 +576,43 @@ test("Scoped Cancel and older Browse replies cannot replace the selected table",
   });
   await page.getByRole("treeitem").first().press("Enter");
   await page.waitForFunction(() => typeof window.releaseOldPage === "function");
-  await page.keyboard.press("Control+.");
-  await page.waitForFunction(() => typeof window.failOldCancel === "function");
+  const [oldId] = await page.evaluate(() => window.browseIds);
+  assert.ok(Number.isSafeInteger(oldId) && oldId > 0, "old page must carry a request ID");
+  await page.getByRole("tab", { name: "Query", exact: true }).click();
   await page.getByRole("treeitem").first().press("ArrowDown");
   assert.equal(await page.locator('[role="treeitem"]:focus .objname').textContent(), "other_table");
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => typeof window.releaseNewPage === "function");
-  const [oldId, newId] = await page.evaluate(() => window.browseIds);
-  assert.ok(Number.isSafeInteger(oldId) && oldId > 0, "old page must carry a request ID");
-  assert.ok(Number.isSafeInteger(newId) && newId > oldId, "replacement page must carry a fresh ID");
-  await page.evaluate(() => {
-    window.releaseOldPage();
-    window.failOldCancel("Obsolete Browse Cancel error.");
+  await settle(page);
+  const calls = () => page.evaluate(() => [window.descriptions, window.browseIds, window.browseCancels]);
+  assert.deepEqual(await calls(), [["items"], [oldId], []], "keep the active page and its Cancel target");
+  const blocked = page.getByRole("status").filter({
+    hasText: "Wait for the current page or cancel it before opening another object.",
   });
+  await blocked.waitFor();
+  await page.getByRole("heading", { name: "Browse table: items" }).waitFor();
+
+  await page.keyboard.press("Control+.");
+  await page.waitForFunction(() => typeof window.failOldCancel === "function");
+  const pending = await expectPendingCancel(page, "Browse");
+  const cancels = [{ sessionId: "fixture", requestId: oldId }];
+  const other = page.getByRole("treeitem").filter({ hasText: "other_table" });
+  await other.press("Enter");
+  await settle(page);
+  assert.ok(await pending.isVisible());
+  assert.equal(await blocked.count(), 0);
+  assert.deepEqual(await calls(), [["items"], [oldId], cancels]);
+  await page.evaluate(() => window.releaseOldPage());
+  await page.getByRole("gridcell", { name: "items", exact: true }).waitFor();
+  await settle(page);
+  assert.equal(await pending.count(), 0);
+  assert.equal(await blocked.count(), 0);
+  assert.deepEqual(await calls(), [["items"], [oldId], cancels], "a blocked open must never replay");
+
+  await other.press("Enter");
+  await page.waitForFunction(() => typeof window.releaseNewPage === "function");
+  const [, newId] = await page.evaluate(() => window.browseIds);
+  assert.ok(Number.isSafeInteger(newId) && newId > oldId, "replacement page must carry a fresh ID");
+  await page.evaluate(() => window.failOldCancel("Obsolete Browse Cancel error."));
   await settle(page);
   assert.equal(await page.getByRole("alert").count(), 0);
   const run = (await menu(page, "Query")).getByRole("menuitem", { name: /^Run current/ });
@@ -537,9 +621,7 @@ test("Scoped Cancel and older Browse replies cannot replace the selected table",
   const cell = page.getByRole("gridcell", { name: "other_table", exact: true });
   await cell.waitFor();
   assert.equal(await run.getAttribute("aria-disabled"), "false");
-  assert.deepEqual(await page.evaluate(() => [window.browseIds, window.browseCancels]), [
-    [oldId, newId], [{ sessionId: "fixture", requestId: oldId }],
-  ]);
+  assert.deepEqual(await calls(), [["items", "other_table"], [oldId, newId], cancels]);
 });
 
 for (const timing of ["classification pending", "review visible"]) {
@@ -797,6 +879,63 @@ test("restored-draft notice follows editing and export outcomes", async (t) => {
   await notice.waitFor({ state: "hidden" });
 });
 
+test("a delayed export stays pending until streaming stops and retries only on request", async (t) => {
+  const page = await connectedPage(t);
+  await openGrid(page, "Browse");
+  const query = page.getByRole("tab", { name: "Query", exact: true });
+  await query.click();
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.exportsStarted = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "cancel_operation") {
+        await new Promise((resolve) => { window.acknowledgeCancel = resolve; });
+        return;
+      }
+      if (command !== "export_query") return base(command, args);
+      window.exportsStarted.push(args.requestId);
+      if (window.exportsStarted.length === 1) {
+        return new Promise((_, reject) => { window.interruptExport = reject; });
+      }
+      // Only a summary crosses IPC, even for a million-row export.
+      return {
+        status: "completed",
+        summary: { rows_written: 1_000_000, bytes_written: 13_000_000, format: "csv", truncated: false },
+      };
+    };
+  });
+
+  const button = page.getByRole("button", { name: "Export query SQL", exact: true });
+  await button.click();
+  await page.waitForFunction(() => typeof window.interruptExport === "function");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  const pending = await expectPendingCancel(page, "Export");
+  await page.waitForFunction(() => typeof window.acknowledgeCancel === "function");
+  await page.evaluate(() => window.acknowledgeCancel());
+  await page.getByRole("tab", { name: "Browse", exact: true }).click();
+  assert.ok(await pending.isVisible(), "Cancel acknowledgement must keep the export pending");
+  await query.click();
+  assert.ok(await button.isDisabled());
+  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await page.getByText("Export cancelled.", { exact: true }).count(), 0);
+
+  // Interrupted streaming rejects the original command, unlike a dismissed save dialog.
+  await page.evaluate(() => window.interruptExport("export cancelled"));
+  await page.getByRole("alert").filter({ hasText: "export cancelled" }).waitFor();
+  assert.equal(await pending.count(), 0);
+  assert.ok(await button.isEnabled());
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.exportsStarted.length), 1);
+
+  await button.click();
+  await page.getByRole("status").filter({ hasText: "Exported 1000000 rows (13000000 bytes)." }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
+  const ids = await page.evaluate(() => window.exportsStarted);
+  assert.equal(ids.length, 2);
+  assert.ok(ids[1] > ids[0]);
+  assert.equal(await page.evaluate(() => window.starts), 0);
+});
+
 test("Scoped Cancel preserves Browse, export and reviewed write request identity", async (t) => {
   const page = await connectedPage(t);
   const readSql = "SELECT * FROM items";
@@ -885,6 +1024,7 @@ test("Scoped Cancel preserves Browse, export and reviewed write request identity
       if (attempt === 1) {
         await cancel.click();
         await page.waitForFunction((count) => window.failWorkflowCancel.length === count, ++cancelled);
+        if (isExport) await expectPendingCancel(page, "Export");
         expected.push(["cancel_operation", { sessionId: "fixture", requestId }]);
         assert.deepEqual(await calls(), expected);
       } else {
@@ -902,6 +1042,7 @@ test("Scoped Cancel preserves Browse, export and reviewed write request identity
       await queryPane.getByText(isExport
         ? (attempt === 1 ? "Exported 1 row (13 bytes)." : "Exported 2 rows (26 bytes).")
         : "Statement applied — rows affected: " + attempt + ".", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("status").filter({ hasText: "cancellation requested." }).count(), 0);
       assert.ok(await oldCell.isVisible(), "the existing Query result stays visible");
       assert.ok(await run.isEnabled());
       assert.equal(await queryPane.getByRole("alert").count(), 0);

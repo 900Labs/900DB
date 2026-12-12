@@ -31,6 +31,8 @@ Choose a fresh filename in a folder you trust. A read-only session can still wri
 
 900DB creates a new, randomly named temporary file in the same folder for each export. An existing file such as `report.csv.part` is left alone when you export to `report.csv`. After writing all rows, 900DB flushes the data, asks the filesystem to sync the file and checks for cancellation before renaming it into place. The rename is atomic on filesystems that provide that guarantee.
 
-Cancel applies to one export. A delayed request cannot stop a later export to the same file. A failure or cancellation detected before the rename leaves the previous destination in place. Once the rename starts, a late cancellation can still result in a completed export. 900DB tries to remove its own temporary file on failure or cancellation. A crash or a permissions change can leave a temporary file containing exported data. Its name starts with `.900db-` and ends in `.part`. Your file manager may hide it. Treat any leftover as private. See [export errors](../reference/troubleshooting.md#export-file-errors).
+After choosing a destination, press `Mod+.` with Query visible to stop a long export. The status bar shows **Export cancellation requested.** while the app waits for the outcome. A delayed request cannot stop a later export to the same file. To dismiss the save dialog itself, use its **Cancel** button.
+
+A failure or cancellation detected before the rename leaves the previous destination in place. Once the rename starts, a late cancellation can still result in a completed export. 900DB tries to remove its own temporary file on failure or cancellation. A crash or a permissions change can leave a temporary file containing exported data. Its name starts with `.900db-` and ends in `.part`. Your file manager may hide it. Treat any leftover as private. See [export errors](../reference/troubleshooting.md#export-file-errors).
 
 Full database dumps and backup/restore are outside MVP.

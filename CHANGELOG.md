@@ -32,6 +32,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- Opening another object during a Browse read keeps the current page available to Cancel. Clearing Activity during that read keeps its statement out of the list even if the page finishes later.
+- Cancel can now interrupt a slow SQLite Browse page or streaming export. The status bar shows the request until the operation reports its outcome. If the page or file finished first, the app still reports completion.
 - A delayed Cancel for a SQLite Browse page, export or reviewed write can no longer interrupt the next operation on the same connection. The original operation may still finish before Cancel arrives.
 
 - When a Query preview and Browse page overlap, Cancel now targets the visible tab. You can still cancel a lone background query from Browse.

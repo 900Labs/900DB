@@ -86,6 +86,7 @@
   let browsePanel: BrowsePanel | null = $state(null);
   let workspaceTab = $state<"query" | "browse">("query");
   let browseTarget = $state<ObjectInfo | null>(null);
+  let blockedByPage = $state<number | null>(null);
   let menuBar: MenuBar | null = $state(null);
   let sidebar: BrowseSidebar | null = $state(null);
   let helpInstalled = $state(false);
@@ -158,6 +159,11 @@
     if (visible?.operationActive()) return visible;
     return background?.operationActive() ? background : null;
   });
+
+  // Keep each request visible across tab switches, independent of temporary
+  // status messages and of which operation a new Cancel would target.
+  let cancellingBrowse = $derived.by(() => browsePanel?.cancellationPending());
+  let cancellingExport = $derived.by(() => queryPanel?.cancellationPending());
 
   let availabilityContext = $derived.by(() => ({
     connected: session !== null,
@@ -245,6 +251,7 @@
     selected = null;
     cachedObjects = [];
     browseTarget = null;
+    blockedByPage = null;
     workspaceTab = "query";
     changingMode = false;
     queryCellActive = false;
@@ -294,6 +301,14 @@
 
   function openBrowse(obj: ObjectInfo): void {
     if (queryPanel?.isReviewDialogOpen() === true) return;
+    // A description can be superseded. A dispatched page still owns the
+    // session and must remain reachable by Cancel until it settles.
+    const activePage = browsePanel?.pageRequestId();
+    if (activePage != null) {
+      switchTab("browse");
+      if (obj.name !== browseTarget?.name) blockedByPage = activePage;
+      return;
+    }
     selected = obj;
     browseTarget = obj;
     switchTab("browse");
@@ -1232,6 +1247,15 @@
     >
       Activity
     </button>
+    <span class="cancel-status" aria-live="polite" role={cancellingBrowse ? "status" : undefined}
+      >{cancellingBrowse ? "Browse cancellation requested." : ""}</span
+    >
+    <span class="cancel-status" aria-live="polite" role={cancellingExport ? "status" : undefined}
+      >{cancellingExport ? "Export cancellation requested." : ""}</span
+    >
+    {#if !cancellingBrowse && blockedByPage !== null && browsePanel?.pageRequestId() === blockedByPage}
+      <span class="status" role="status">Wait for the current page or cancel it before opening another object.</span>
+    {/if}
     {#if statusMessage}
       <span class="status" role="status">{statusMessage}</span>
     {/if}
@@ -1465,6 +1489,10 @@
   .statusbar .mode-toggle:focus-visible {
     outline: 2px solid #60a5fa;
     outline-offset: 1px;
+  }
+  /* Leave the live regions mounted without adding gaps to the idle bar. */
+  .cancel-status:empty {
+    position: absolute;
   }
   .statusbar .status {
     color: #cbd5e1;

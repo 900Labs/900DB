@@ -10,7 +10,7 @@ Use `Page Down` and `Page Up` to scroll while the panel has focus. Press `Tab` t
 
 Cancelling before the first Query request is admitted adds no entry. Once a preview starts, Activity can save its exact SQL even if it fails or you cancel it. Avoid putting secrets in SQL. The entry appears when the preview finishes, fails or is cancelled. A preview that ends at a row or size limit can still succeed. If a later batch fails, Activity shows `failed` even if Query still displays rows from an earlier batch. Clearing the result or leaving the session can leave an unfinished preview without an entry.
 
-Each successful Browse page adds its generated `SELECT`, including pages loaded after filtering, sorting or refreshing. Reviewed writes that reach the SQLite adapter also share the same 100 entries, so paging through a large table can push older statements out of the list. Exports and schema lookups leave no entries.
+A successful Browse page adds its generated `SELECT`, including after filtering, sorting or refreshing. If you clear Activity during the read, the rows still appear and the entry stays out of the list. Reviewed writes that reach the SQLite adapter also share the same 100 entries, so paging through a large table can push older statements out of the list. Exports and schema lookups leave no entries.
 
 | Column | Meaning |
 |---|---|
@@ -25,7 +25,7 @@ Statements rejected before a preview starts leave no entry. For writes, declinin
 
 - The list keeps the **most recent 100 entries** locally. Adding a new entry and evicting the oldest happen in the same transaction.
 - Activity and the Settings entry count refresh when opened, when a Query operation finishes, when a Browse page loads or when history is cleared. No background polling runs.
-- **Clear** (`activity.clear_history`) is reachable from the panel's Clear button, the Settings dialog's Clear-all button, the Query menu, and the command palette. The panel and Settings buttons ask for inline confirmation first. `Escape` or Cancel keeps the entries. The Query menu and palette entries clear immediately with a transient status message. Clearing removes the local list and keeps earlier Query previews out of it without interrupting them or changing database content.
+- **Clear** (`activity.clear_history`) is reachable from the panel's Clear button, the Settings dialog's Clear-all button, the Query menu, and the command palette. The panel and Settings buttons ask for inline confirmation first. `Escape` or Cancel keeps the entries. The Query menu and palette entries clear immediately with a transient status message. Clearing removes the local list and keeps earlier Query previews and Browse reads out of it without interrupting them or changing database content.
 - History is best effort. A failure to save an entry leaves the database operation unaffected. If the local metadata store could not be opened, the panel reports that Activity is unavailable.
 
 See [Settings](settings.md) for the same clear action with the live entry count, and [Query workbench](query-workbench.md) for how drafts restore without ever executing.
