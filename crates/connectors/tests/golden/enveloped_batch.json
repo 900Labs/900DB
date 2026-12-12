@@ -1,0 +1,1 @@
+{"version":1,"payload":{"rows":[{"values":[{"kind":"integer","value":{"digits":"1","bits":32,"signed":true}},{"kind":"text","value":"row-one"}]},{"values":[{"kind":"null"},{"kind":"boolean","value":false}]}]}}

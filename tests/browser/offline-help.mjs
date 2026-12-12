@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { readdirSync, realpathSync, statSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { test } from "node:test";
+import { chromium } from "playwright-core";
+
+test("offline help renders every page and searches the local index", async (t) => {
+  const root = realpathSync("site");
+  const origin = "https://help.invalid";
+  const pages = readdirSync(root, { recursive: true }).filter((name) => name.endsWith(".html"));
+  assert.ok(pages.includes("index.html"), "Run make docs first");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const errors = [];
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const name = decodeURIComponent(url.pathname.slice(1));
+    const path = resolve(root, name, url.pathname.endsWith("/") ? "index.html" : "");
+    if (
+      url.origin !== origin ||
+      !path.startsWith(root + sep) ||
+      !statSync(path, { throwIfNoEntry: false })?.isFile() ||
+      !realpathSync(path).startsWith(root + sep)
+    ) {
+      errors.push("Blocked a remote or missing help asset");
+      return route.abort();
+    }
+    return route.fulfill({ path });
+  });
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (error) => {
+    errors.push(new URL(page.url()).pathname + " " + error.name);
+  });
+  for (const name of pages) {
+    const response = await page.goto(origin + "/" + name);
+    assert.ok(response.ok(), name);
+    assert.ok((await page.locator("body").innerText()).trim(), name);
+  }
+  // MkDocs submits the URL query once the local search worker is ready.
+  await page.goto(origin + "/?q=ripgrep");
+  const result = page.locator('#mkdocs-search-results a[href*="local-setup/"]').first();
+  await result.click();
+  await page.locator("h2#bootstrap").waitFor();
+  assert.match(page.url(), /\/development\/local-setup\//);
+  assert.deepEqual(errors, []);
+  t.diagnostic(pages.length + " help pages and local search passed");
+});

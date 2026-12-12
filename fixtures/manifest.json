@@ -1,0 +1,19 @@
+{
+  "engines": {
+    "postgres-16": {
+      "image": "postgres",
+      "tag": "16",
+      "digest": "sha256:f992505e18f114c1e5102ac4dcf00f791b44462f6a423d899320f0bbf80e386f"
+    },
+    "mysql-8": {
+      "image": "mysql",
+      "tag": "8",
+      "digest": "sha256:669b2d89f3916f5263af230ffa20889a03c7f4bedf58133fe8780466c613f7ae"
+    },
+    "mariadb-11-4": {
+      "image": "mariadb",
+      "tag": "11.4",
+      "digest": "sha256:67873d30a17f6a9c331f06363b2fa15f38abca415529966d67c84f87f82439fe"
+    }
+  }
+}

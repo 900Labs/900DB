@@ -1,0 +1,38 @@
+# SQLite
+
+> **Development build.** The Rust core bundles SQLite 3.55.0 for both local database files and workspace storage. Updating the operating system's SQLite library does not change this version.
+
+The development tests open a file created with SQLite 3.35.5, check Browse and Query results, then update and reopen a disposable copy. This covers one legacy file format example. Packaged builds and operating systems still need qualification.
+
+## What this build does
+
+- **Open SQLite Database** uses the operating-system file dialog. The path stays native. Cancelling the dialog creates no session. The app does not create a missing file.
+- Every session starts read-only. The status-bar toggle can elevate after an operating-system confirm, or return the session to safe mode. If the file is not writable, elevation fails and the session stays read-only.
+- The navigator lists table and view names on connect and loads columns when you expand a branch.
+- Browse loads 100-row pages with a bound equality filter, column sort, and unstable offset paging. No `COUNT(*)`.
+- Query runs one statement. Reads pull 100-row windows up to 1,000 rows or 8 MiB. Writes go through classification and two confirms.
+- Export reruns the Query editor SQL as CSV or NDJSON. It does not export the Browse page.
+- Local drafts restore and never auto-run. Activity keeps the last 100 executed statements.
+
+`:memory:` sessions and extension loading are not offered in this build.
+
+## Open modes
+
+- Native file picker. No implicit creation when you meant to open an existing file.
+- Read-only open using SQLite's read-only flags when selected.
+- No extension loading in MVP.
+
+## Discovery
+
+This build lists table and view names from `sqlite_master` (excluding `sqlite_%` names) and loads columns with `PRAGMA table_xinfo` when a navigator branch is expanded. It does not walk `database_list`, `table_list`, foreign-key/index pragmas, or `sqlite_schema.sql`. `object.copy_definition` stays planned.
+
+## Query behavior
+
+- One owned connection per active execution path, with a deliberate short busy timeout.
+- `sqlite3_interrupt()` through the driver interrupt handle for cancellation.
+- Clear `SQLITE_BUSY`, `LOCKED`, `READONLY`, `CANTOPEN`, constraint, and interruption errors.
+- One-writer contention is visible; 900DB does not spin indefinitely.
+
+## File safety
+
+Opening a SQLite file can modify journals/WAL when read-write. The UI shows read-only versus read-write state. A live WAL database is not backed up by copying one file; future backup support must use SQLite's supported backup mechanism and prove restore.

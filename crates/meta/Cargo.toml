@@ -1,0 +1,21 @@
+[package]
+name = "db900db-meta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Boundary rule (SPRINT-025 / M1 packet 9 part 1, BUILD-SPEC §4.4 "Local
+# data"): the 900DB metadata store is a SEPARATE SQLite database holding only
+# non-secret 900DB-own state (migration bookkeeping in v1; preferences/draft/
+# history tables land in part 2). This crate depends inward on nothing in the
+# workspace, has no Tauri, no IPC, no async runtime, and performs no network
+# egress. Store paths are injected by the caller (the desktop shell wires
+# app_data_dir in part 2); no secret ever lives here — credentials are opaque
+# OS-store references.
+#
+# Use the same bundled SQLite as the adapter. The workspace omits rusqlite's
+# load_extension feature and no connection enables SQL extension loading.
+[dependencies]
+rusqlite.workspace = true

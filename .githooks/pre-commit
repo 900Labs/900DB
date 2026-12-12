@@ -1,0 +1,8 @@
+#!/bin/sh
+# Inspect exactly the staged versions, including newly added files.
+set -eu
+test -r scripts/check_git_privacy.py || {
+    echo 'Privacy check unavailable. Restore the checker before committing.' >&2
+    exit 2
+}
+exec python3 -B scripts/check_git_privacy.py --index

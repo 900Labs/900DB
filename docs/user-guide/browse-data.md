@@ -1,0 +1,35 @@
+# Browse data and documents
+
+> **Pre-release.** Development builds for SQLite open a dedicated Browse tab (100-row pages, bound equality filter, column sort). Offset paging is labeled unstable. Keyset paging is not in this build.
+
+The browser is a bounded window into a database result, not a local copy of the whole table or collection.
+
+## SQL tables and views
+
+- Expand a tree branch to load its columns. If that fails, the other branches stay available. Collapse and expand the branch to retry, or press Right Arrow on the failed branch.
+- **Refresh metadata** reloads the object list and collapses branches on success. A failed refresh keeps the previous tree available. After switching objects, an older reply cannot replace the new page.
+- **Open object** (`Enter`) or Data → **Browse** opens a Browse tab for the selected table or view. Selecting a name in the tree does not by itself load rows.
+- A page holds up to 100 rows. Each successful page starts at the top left of the grid and adds the generated `SELECT` to [Activity](activity-history.md). No automatic `COUNT(*)` runs. The total is unknown.
+- Generated filters bind a scalar equality value and quote identifiers through the engine adapter. Sort direction is an enum (`asc` / `desc`), not free text.
+- Offset paging is labeled unstable: row order may change between pages. Keyset pagination is used only with a deterministic usable key and is not implemented here.
+- `NULL`, empty text, binary, truncated values, and timestamp types remain distinct.
+- The grid renders the visible rows and columns plus a small margin. In a short window, scroll down past the filter and pager to reach the grid.
+- A long cell preview shows the first 160 Unicode code points followed by an ellipsis (…). Hover keeps the row height fixed. Use **Inspect value** or a copy command to access the underlying value.
+
+## Copy and inspect on Browse cells
+
+A focused Browse cell uses the same copy forms and **Inspect value** modal as Query results. See [Query workbench](query-workbench.md#copying-values). Inspect value is a development-build feature in this tree, not a packaged release.
+
+## Export from Browse
+
+**Export query SQL** is disabled on the Browse tab. The reason is "Export from Browse is not available." File, Data, `Mod+Shift+E`, and the grid item all use that gate. They do not export the Browse page, the current selection, or the current filter.
+
+Switch to Query to export the editor SQL. Page, selection, and filter export are planned. See [Exports](exports.md).
+
+## MongoDB collections
+
+MongoDB documents will use a document list and structured inspector rather than being forced into a relational grid. Missing fields, `null`, nested objects, arrays, ObjectIds, dates, decimals, binary values, and other BSON types remain distinct. Any inferred field view is labeled with the sample size and time; it is not called a schema. There is no MongoDB adapter in this repository.
+
+## Safety
+
+Browsing never runs stored code, downloads remote content embedded in values, or executes a link. Database content and metadata are rendered as untrusted text. Exact row counts and full-value loading are explicit operations because they may be expensive.

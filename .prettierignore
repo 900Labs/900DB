@@ -1,0 +1,14 @@
+dist/
+target/
+.venv-docs/
+public/help/
+node_modules/
+coverage/
+site/
+docs-offline/
+wiki/
+internal-wiki/
+src-tauri/
+package-lock.json
+pnpm-lock.yaml
+Cargo.lock

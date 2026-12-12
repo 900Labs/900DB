@@ -1,0 +1,105 @@
+# 900DB release-archive package allowlist.
+#
+# The source archive includes regular Git files only. DENY takes precedence.
+#
+# Format:
+#   ALLOW: literal file or directory ending in /, relative to the root
+#   DENY:  root path, directory or basename pattern at any depth
+# Blank lines and lines starting with '#' are ignored.
+
+ALLOW: src/
+ALLOW: src-tauri/src/
+ALLOW: src-tauri/capabilities/
+ALLOW: src-tauri/tests/
+ALLOW: src-tauri/examples/
+ALLOW: src-tauri/icons/
+ALLOW: src-tauri/tauri.conf.json
+ALLOW: src-tauri/Cargo.toml
+ALLOW: src-tauri/build.rs
+ALLOW: crates/
+ALLOW: docs/
+ALLOW: scripts/
+ALLOW: fixtures/
+ALLOW: tests/
+ALLOW: .githooks/commit-msg
+ALLOW: .githooks/pre-commit
+ALLOW: .githooks/pre-push
+ALLOW: LICENSE
+ALLOW: NOTICE
+ALLOW: README.md
+ALLOW: ROADMAP.md
+ALLOW: CHANGELOG.md
+ALLOW: COMPATIBILITY.md
+ALLOW: SUPPORT.md
+ALLOW: PRIVACY.md
+ALLOW: SECURITY.md
+ALLOW: CONTRIBUTING.md
+ALLOW: GOVERNANCE.md
+ALLOW: CODE_OF_CONDUCT.md
+ALLOW: MAINTAINERS.md
+ALLOW: TRADEMARKS.md
+ALLOW: Cargo.toml
+ALLOW: Cargo.lock
+ALLOW: package.json
+ALLOW: package-lock.json
+ALLOW: requirements-docs.txt
+ALLOW: mkdocs.yml
+ALLOW: Makefile
+ALLOW: rust-toolchain.toml
+ALLOW: index.html
+ALLOW: vite.config.ts
+ALLOW: svelte.config.js
+ALLOW: tsconfig.json
+ALLOW: eslint.config.js
+ALLOW: .markdownlint.yaml
+ALLOW: .prettierrc.json
+ALLOW: .prettierignore
+ALLOW: .gitignore
+
+# Required exclusions. A release must never archive these.
+DENY: /internal-wiki/
+DENY: /wiki/
+DENY: AGENTS.md
+DENY: .venv-docs/
+DENY: __pycache__/
+DENY: *.pyc
+DENY: *.pyo
+DENY: target/
+DENY: src-tauri/target/
+DENY: src-tauri/gen/
+DENY: node_modules/
+DENY: dist/
+DENY: dist-ssr/
+DENY: coverage/
+DENY: .kilo/
+DENY: .git/
+DENY: site/
+DENY: docs-offline/
+DENY: logs/
+DENY: exports/
+DENY: fixtures/private/
+DENY: *.db
+DENY: *.db-wal
+DENY: *.db-shm
+DENY: *.db-journal
+DENY: *.sqlite
+DENY: *.sqlite-wal
+DENY: *.sqlite-shm
+DENY: *.sqlite-journal
+DENY: *.sqlite3
+DENY: *.sqlite3-wal
+DENY: *.sqlite3-shm
+DENY: *.sqlite3-journal
+DENY: *.pem
+DENY: *.key
+DENY: *.crt
+DENY: *.csr
+DENY: *.srl
+DENY: *.ext
+DENY: *.p12
+DENY: *.pfx
+DENY: *.log
+DENY: *.diagnostic.zip
+DENY: .env
+DENY: .env.*
+DENY: *.local

@@ -1,0 +1,54 @@
+site_name: 900DB Documentation
+site_description: Local-first visual database manager for PostgreSQL, MySQL, SQLite, and MongoDB
+# Keep asset links relative so the 404 page also works from a local folder.
+# Omit site_url, repo_url and edit_uri from the offline help package.
+strict: true
+theme:
+  name: mkdocs
+  # The bundled theme fetches highlight.js from a public CDN at runtime when
+  # this is true. The offline package must make zero external runtime requests
+  # (M0-14), so JS syntax highlighting is disabled; code blocks render with
+  # local theme CSS only.
+  highlightjs: false
+nav:
+  - Home: README.md
+  - Why 900DB: product/why-900db.md
+  - Getting started:
+      - System requirements: getting-started/system-requirements.md
+      - Install and verify: getting-started/install-and-verify.md
+      - First connection: getting-started/first-connection.md
+      - Offline use: getting-started/offline-use.md
+  - User guide:
+      - Connections: user-guide/connections.md
+      - Menus and commands: user-guide/menus-and-commands.md
+      - Browse data: user-guide/browse-data.md
+      - Query workbench: user-guide/query-workbench.md
+      - Activity and history: user-guide/activity-history.md
+      - Settings: user-guide/settings.md
+      - Schema safety: user-guide/schema-safety.md
+      - Exports: user-guide/exports.md
+      - Keyboard and accessibility: user-guide/keyboard-accessibility.md
+  - Databases:
+      - PostgreSQL: databases/postgresql.md
+      - MySQL: databases/mysql.md
+      - SQLite: databases/sqlite.md
+      - MongoDB: databases/mongodb.md
+      - Version matrix: databases/version-matrix.md
+  - Reference:
+      - Capability matrix: reference/capability-matrix.md
+      - Network egress: reference/network-egress.md
+      - Data handling: reference/data-handling.md
+      - Configuration: reference/configuration.md
+      - Troubleshooting: reference/troubleshooting.md
+      - Release artifacts: reference/release-artifacts.md
+  - Development:
+      - Local setup: development/local-setup.md
+      - Architecture: development/architecture.md
+      - Adapter contract: development/adapter-contract.md
+      - Test strategy: development/test-strategy.md
+      - Performance budget: development/performance-budget.md
+      - Accessibility: development/accessibility.md
+      - Security: development/security.md
+      - Documentation standard: development/documentation.md
+      - Releases: development/releases.md
+      - ADRs: development/adr/README.md

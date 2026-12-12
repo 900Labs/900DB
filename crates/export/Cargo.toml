@@ -1,0 +1,28 @@
+[package]
+name = "db900db-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Boundary rule (system-architecture dependency direction): this crate depends
+# INWARD on the connector contract only. It never depends on core, the desktop
+# shell, or the renderer. It is synchronous (no async runtime, no tokio) and
+# performs NO runtime network egress. The CSV encoder is hand-written
+# (no `csv` crate) so quoting + spreadsheet-safe defaults stay fully under our
+# control; the NDJSON encoder reuses the M0-04 serde representation of `DbValue`.
+#
+# `db900db-connectors` is the shared adapter boundary (BUILD-SPEC §4.2): the
+# versioned value/error/envelope contract consumed (not modified) here.
+#
+# The NDJSON encoder uses serde_json (MIT OR Apache-2.0) at runtime
+# to serialize typed DbValue cells locally.
+[dependencies]
+db900db-connectors.workspace = true
+serde_json = "1"
+tempfile = "3.27"
+
+# Unix exposes inode and device numbers through stable std metadata.
+[target.'cfg(not(unix))'.dependencies]
+same-file = "1"

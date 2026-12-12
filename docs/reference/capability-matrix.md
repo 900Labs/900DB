@@ -1,0 +1,53 @@
+# Capability matrix
+
+No capability is universal merely because it has a shared UI label.
+
+Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applicable; **No** deliberately unsupported; **Dev builds** implemented in the SQLite development build only, not packaged.
+
+| Capability | PostgreSQL | MySQL | SQLite | MongoDB |
+|---|---:|---:|---:|---:|
+| Direct connection / open file | MVP | MVP | Dev builds (native open dialog) | MVP |
+| Verified TLS/client certificate | MVP | MVP | N/A | MVP |
+| SSH tunnel | Post | Post | N/A | Post |
+| Lazy object discovery | MVP | MVP | Dev builds (names on connect; columns on expand) | MVP |
+| Structure/native definition inspection | MVP | MVP | Dev builds (tables/views/columns) | MVP where authoritative |
+| Table/document browse | MVP | MVP | Dev builds (100-row tab, bound filter/sort, unstable offset) | MVP |
+| Native SQL workbench | MVP | MVP | Dev builds | N/A |
+| Blank query / Clear result | MVP | MVP | Dev builds (one workspace; Mod+W alias) | MVP |
+| Typed find/aggregation workbench | N/A | N/A | N/A | MVP |
+| Operation cancel/timeout | MVP | MVP, best-effort control path | Dev builds | MVP, bounded cursor/maxTime |
+| Explicit transaction UI | MVP | MVP with implicit-commit warnings | MVP | Post |
+| Gated user-authored writes | MVP after safety gate | MVP after safety gate | Dev builds (reviewed flow; see below) | Post |
+| DDL/native schema operation | MVP after preview/confirm | MVP after preview/confirm | Dev builds (reviewed flow; see below) | Restricted in MVP |
+| Visual row/document editing | Post | Post | Post | Post |
+| Visual schema designer | Post | Post | Post | Post, engine-native |
+| Cell copy (display / raw / typed) | MVP | MVP | Dev builds | MVP |
+| Inspect value | MVP | MVP | Dev builds (modal in this tree; not packaged) | MVP |
+| CSV and typed JSON export | MVP | MVP | Dev builds (Query editor SQL via native save dialog) | MVP, canonical Extended JSON |
+| Browse page / selection / filter export | MVP | MVP | Planned (not this build) | MVP |
+| Import | Post | Post | Post | Post |
+| Backup/restore | Future, engine-native | Future, engine-native | Future, SQLite API | Future, engine-native |
+
+The rows below are shell features of the SQLite development build. They are not evidence that PostgreSQL, MySQL, or MongoDB run in this tree.
+
+| Shell feature | Status in this tree |
+|---|---|
+| Installed in-app offline help | Dev builds after `make help-embed`; disabled with a reason when the package is missing. Packaged-release integration is later. |
+| Command palette (`Mod+K`) | Dev builds over the SQLite shell. |
+| Target-specific context menus | Dev builds on navigator objects and result cells. |
+| Session mode toggle + elevation/leave | Dev builds, SQLite only. |
+| Local activity history + clear | Dev builds (last 100 executed statements). |
+| Settings dialog | Dev builds (activity count/cap/clear, local-storage sentence, draft sentence). |
+| Draft restore on startup | Dev builds (never auto-run). |
+
+At release time this page will be generated or checked against a committed machine-readable capability manifest and the engine fixture results. Unsupported controls remain discoverable with an explanation; they do not silently disappear or approximate another engine.
+
+The installed in-app offline help (Help menu → **Open local help**, `F1`) opens the embedded offline documentation package in a separate window (`make help-embed`). When the package is not embedded the command is disabled with the reason "Help package is not installed."
+
+The command palette (`Mod+K`, View → **Command palette**) lists registered commands (with availability reasons), cached Navigator objects, and installed help titles from local cached state only. Per-engine behavior still follows the connected engine. Today that engine is SQLite.
+
+Target-specific context menus cover two targets. Navigator objects: **Open object**, **Copy object name**, **Refresh metadata**. Result cells: **Copy** / **Copy display value**, **Copy raw value**, **Copy typed value**, **Inspect value**, **Export query SQL…**. They open by right-click or `Shift+F10` / the platform context-menu key. Opening a menu does not query the database. **Export query SQL…** is disabled on the Browse tab; see [Exports](../user-guide/exports.md). Menus and the palette list implemented commands only.
+
+The reviewed write flow is implemented for SQLite: sessions start read-only; the Database menu, the palette, and the status-bar mode toggle can elevate a session (`db.request_change_session`) or return it to safe mode (`db.leave_change_session`), with an operating-system confirmation dialog for elevation. Run is review-first: read queries execute directly; a single data-write/schema-change statement opens a modal review dialog showing the exact statement, engine, classification, destructive warning, autocommit note, and (for destructive statements) a typed primary verb, followed by a second native confirmation dialog; admin, unrecognized, and multi-statement input is refused with nothing executed. Classification, elevation, byte-exact confirmation, and the typed verb are enforced natively (see [Schema inspection and safety](../user-guide/schema-safety.md)).
+
+Local persistence stays on this machine: executed statements are recorded in a capped, clearable history (the Activity panel lists them with kind/outcome; engine-failed reads record nothing), the query draft is saved after you pause typing and restored on startup as unexecuted text, and Settings shows the live entry count with the local-only statements. See [Activity and history](../user-guide/activity-history.md) and [Settings](../user-guide/settings.md).

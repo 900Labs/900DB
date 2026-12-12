@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main-window capability: no bundled core:default, no fs/shell/http/process/path/event/webview/image plugin permissions. Since SPRINT-024 (H1) every custom command is ACL-gated via the app manifest in build.rs; this capability grants the main window exactly the generated allow-<command> permission per registered command. The runtime-created help window is not listed here and holds ZERO capabilities AND no command grants. The boundary is hardened and tested in M0-06 + SPRINT-024.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-connect-sqlite",
+    "allow-discover",
+    "allow-describe-object",
+    "allow-execute-query",
+    "allow-start-query",
+    "allow-next-batch",
+    "allow-browse-page",
+    "allow-cancel-operation",
+    "allow-export-query",
+    "allow-help-open",
+    "allow-review-statement",
+    "allow-request-change-session",
+    "allow-leave-change-session",
+    "allow-execute-mutation",
+    "allow-close-session",
+    "allow-get-all-preferences",
+    "allow-set-preference",
+    "allow-save-draft",
+    "allow-load-draft",
+    "allow-list-history",
+    "allow-clear-history"
+  ]
+}

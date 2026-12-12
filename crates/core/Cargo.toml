@@ -1,0 +1,13 @@
+[package]
+name = "db900db-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+db900db-connectors.workspace = true
+# OS CSPRNG for session/operation IDs (M0-05 originally used deterministic
+# SplitMix64 to avoid a dependency). License: "MIT OR Apache-2.0".
+getrandom = "0.3"

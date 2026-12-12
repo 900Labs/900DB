@@ -1,0 +1,28 @@
+[package]
+name = "db900db-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Boundary rule: this crate depends inward on nothing in the workspace and never
+# on presentation. Engine adapters will depend on it; it must not depend on core,
+# the desktop shell, or the renderer.
+#
+# `serde` (with `derive`) is the FIRST external dependency of this crate and the
+# only non-dev dependency. License: "MIT OR Apache-2.0" (verified in Cargo.lock
+# against crates.io metadata), compatible with the workspace Apache-2.0 stance.
+# serde is build-time only (no network, no runtime egress). It exists purely so
+# the versioned value/error/envelope contract has a stable, derived serialization
+# for the IPC boundary.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+# `serde_json` is a TEST-ONLY (dev) dependency. It is strictly required to produce
+# the canonical JSON bytes for the golden serialization fixtures (round-trip +
+# deliberate drift detection). It is NOT linked into shipped builds of this crate
+# (no `[dependencies]` entry), so the runtime boundary still carries only `serde`.
+# License: "MIT OR Apache-2.0".
+[dev-dependencies]
+serde_json = "1"

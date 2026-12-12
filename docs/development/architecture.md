@@ -1,0 +1,79 @@
+# Architecture
+
+## Decision summary
+
+900DB is planned as a Tauri 2 desktop application with a Svelte 5/TypeScript/Vite renderer and a Rust native core. It has no hosted backend. The intended adapters are PostgreSQL, MySQL, SQLite, and MongoDB. This tree has the SQLite adapter only.
+
+```text
+Svelte renderer (untrusted presentation)
+  └─ small, versioned, schema-validated Tauri IPC
+      └─ Rust desktop boundary / operation supervisor
+          ├─ policy: safe mode, permissions, limits, redaction
+          ├─ PostgreSQL adapter → user-selected PostgreSQL endpoint
+          ├─ MySQL adapter     → user-selected MySQL endpoint
+          ├─ SQLite adapter    → user-selected local file
+          ├─ MongoDB adapter   → user-selected MongoDB endpoint
+          ├─ local metadata store → OS app-data directory
+          ├─ secret resolver       → OS credential store
+          └─ streaming exporter    → user-selected local file
+```
+
+## Repository boundaries (development tree)
+
+```text
+src/                          Svelte 5 / TypeScript renderer
+src-tauri/                    Tauri commands, capabilities, window lifecycle
+crates/core/                  domain policy, command registry, operation supervisor
+crates/connectors/            shared adapter traits and wire values
+crates/sqlite/                SQLite-native adapter (the only engine crate today)
+crates/meta/                  local metadata store (preferences, draft, history)
+crates/secrets/               OS credential-store spike (not wired into the app)
+crates/export/                streaming format writers
+fixtures/                     synthetic database fixtures
+```
+
+PostgreSQL, MySQL, and MongoDB adapter crates are **not** present. M2 is not authorized. The older `apps/desktop` / `crates/connector-*` map was a planning sketch and is not the source tree.
+
+## Renderer boundary
+
+The renderer handles view state and user interaction. It does not own drivers, raw credentials, unrestricted network or filesystem access, shell execution, native library loading, or arbitrary process control. Database values and metadata are untrusted strings/typed values, never HTML. After this tree, **Inspect value** is a renderer modal over a focused cell (shared copy helpers, no new IPC). A docked inspector is later work.
+
+Tauri capabilities expose only named application commands. Remote navigation, popups, inline scripts, broad filesystem scopes, and renderer-initiated arbitrary sockets are disabled.
+
+## Operations and backpressure
+
+The core supervisor tracks operation IDs, generations, lanes, cancellation requests and terminal states. In the SQLite query editor, `start_query` returns a bounded batch. Each `next_batch` requires the previous reply's single-use `next_token` for the same session. It re-executes the SQL and skips delivered rows. This provides no snapshot guarantee if the data or row order changes. `execute_query` remains a one-shot read. Generated Browse pages use a separate command, `browse_page`.
+
+The native core limits each preview batch to 100 rows and an estimated 512 KiB. It counts the adapter's envelope estimates toward a cumulative 1,000-row or 8 MiB ceiling. `truncated` indicates that the engine found more rows. A null `next_token` ends the pull even when `truncated` is true. An exact fit can be complete. Empty batches never advance a preview.
+
+The renderer accepts progress, failures and completion only for the current request. Clearing or blanking the editor's result stops further pulls. Browse pages, object descriptions and schema discovery also discard replies superseded by a newer request or session change.
+
+Interactive concurrency is globally capped and normally limited to one active operation per connection/session. Exports bypass renderer row materialization and stream from adapter to a temporary file. Open-database and export destinations are chosen in native OS dialogs; the renderer does not transmit filesystem paths.
+
+Each native export exclusively creates a randomized temporary file beside the destination. On Unix, access starts at owner read/write or more restrictive permissions. Before publication the writer flushes its buffer, calls `sync_all`, compares the temporary directory entry with the open file and checks the cancellation flag again. It publishes with a same-directory rename. A cancellation observed before publication aborts the export. A successful rename determines completion even if a cancellation request arrives later.
+
+The writer checks file identity before cleanup and leaves an unrecognized entry alone. This assumes a trusted destination directory. The checks cannot prevent another process from changing the directory between a check and the filesystem operation. The writer does not sync the parent directory or guarantee recovery after power loss.
+
+The SQLite session tracks interactive work and schema lookups separately. Cancel selects the current interactive operation when the native command runs. It sets that operation's cancellation flag and interrupts SQLite only if the same operation owns the connection. A metadata lookup cannot replace the cancellation target. The command carries a session ID, so it cannot identify an earlier operation if another has already started before the command arrives.
+
+The native core publishes a mode change together with its replacement connection. Each operation takes its interrupt handle from the connection it actually uses. Confirmation dialogs run outside the session locks. A pending write must still have the same write-mode approval when it reaches SQLite. The adapter checks for cancellation after preparation and before starting execution. Once a statement starts, interruption is best effort.
+## Engine boundary
+
+900DB shares concepts such as profiles, objects, result batches, errors, operations, and exports. It does not expose a fake universal SQL dialect or ORM. Each adapter publishes negotiated capabilities after connection and owns identifier quoting, metadata SQL, cancellation, transaction state, native type mapping, and generated operations.
+
+## Local storage
+
+The app metadata database is separate from every user database. In this tree it stores preferences, a single query draft, and a capped executed-statement history. Atomic writes, migrations, corruption recovery, backup-before-migration, and downgrade behavior are tested. It does not store connection profiles.
+
+When SQLite companion files exist, startup inspects a temporary copy first. This lets SQLite process any pending journal or WAL without changing the original files during the check. For a corrupt store or an invalid migration sequence, the core closes its handles and preserves the metadata database and its companion files under a shared name in `recovery/` before creating a fresh store. A newer schema still blocks a downgrade. See [local state recovery](../reference/troubleshooting.md#missing-draft-or-activity-history).
+
+Recovery assumes exclusive use of the app data directory. Startup is serialized within one process. It compares the live files with the archive before removal and refuses to create a fresh database beside leftover companion files. These checks do not lock out other processes.
+
+The OS credential-store crate is not wired. This build does not persist credentials. The intended model is opaque OS-store references, with a prompt rather than plaintext if a secure store is unusable.
+
+## No separate worker process in MVP
+
+MVP has no local HTTP server and no process per connection. A framed-stdio worker may be introduced post-MVP for isolated large jobs or future extensions after a threat/performance review.
+
+See [ADR-0001](adr/0001-desktop-stack.md), the [adapter contract](adapter-contract.md), and [security architecture](security.md).
+

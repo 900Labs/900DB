@@ -1,0 +1,414 @@
+// @vitest-environment happy-dom
+
+import { mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import BrowsePanel from "../components/BrowsePanel.svelte";
+import BrowseSidebar from "../components/BrowseSidebar.svelte";
+import type { BrowsePage, DiscoverResult, ObjectInfo } from "./ipc";
+
+const ipc = vi.hoisted(() => ({
+  browsePage: vi.fn<typeof import("./ipc").browsePage>(),
+  describeObject: vi.fn<typeof import("./ipc").describeObject>(),
+  discover: vi.fn<typeof import("./ipc").discover>(),
+}));
+
+vi.mock("./ipc", () => ipc);
+
+const sid = "synthetic-session";
+const isCurrentSession = (id: string) => id === sid;
+
+function table(name: string, ...columns: string[]): ObjectInfo {
+  return { name, kind: "table", columns: columns.map((name) => ({ name, type_affinity: "TEXT" })) };
+}
+
+function page(object_name: string, text: string, index = 0, truncated = false): BrowsePage {
+  return {
+    object_name,
+    columns: ["value"],
+    rows: [[{ kind: "text", value: text }]],
+    page: index,
+    page_size: 100,
+    truncated,
+    paging: "unstable",
+    total_known: false,
+  };
+}
+
+function schema(...objects: ObjectInfo[]): DiscoverResult {
+  return { objects, truncated: false };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+// All IPC completions are controlled by the test. Give their promise
+// continuations and Svelte's queued updates a full turn before reading the DOM.
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+let cleanup = () => {};
+
+function mountPanel(initial: ObjectInfo) {
+  const target = document.body;
+  const object = fromStore(writable(initial));
+  const closing = fromStore(writable(false));
+  const operation = vi.fn<(active: boolean) => void>();
+  const panel = mount(BrowsePanel, {
+    target,
+    props: {
+      sessionId: sid,
+      isCurrentSession,
+      get sessionClosing() {
+        return closing.current;
+      },
+      get object() {
+        return object.current;
+      },
+      onOperationChange: operation,
+    },
+  });
+  cleanup = () => void unmount(panel);
+  return { panel, closing, object, operation };
+}
+
+function mountSidebar() {
+  const closing = fromStore(writable(false));
+  const publish = vi.fn<(objects: ObjectInfo[]) => void>();
+  const select = vi.fn<(obj: ObjectInfo) => void>();
+  const sidebar = mount(BrowseSidebar, {
+    target: document.body,
+    props: {
+      sessionId: sid,
+      isCurrentSession,
+      get sessionClosing() {
+        return closing.current;
+      },
+      onObjectsChange: publish,
+      onSelect: select,
+    },
+  });
+  cleanup = () => void unmount(sidebar);
+  return { sidebar, closing, publish, select };
+}
+
+function unmountCurrent(): void {
+  cleanup();
+  cleanup = () => {};
+}
+
+function text(): string {
+  return document.body.textContent ?? "";
+}
+
+function alertText(): string | null {
+  return document.querySelector("[role='alert']")?.textContent?.trim() ?? null;
+}
+
+function button(name: string): HTMLButtonElement {
+  return Array.from(document.querySelectorAll("button")).find(
+    (el) => el.textContent?.trim() === name,
+  )!;
+}
+
+function treeItem(name: string): HTMLElement {
+  return Array.from(document.querySelectorAll<HTMLElement>("[role='treeitem']")).find(
+    (el) => el.querySelector(".objname")?.textContent === name,
+  )!;
+}
+
+function key(el: HTMLElement, key: string): void {
+  el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+
+function expand(name: string): void {
+  treeItem(name).querySelector<HTMLButtonElement>("button.expand")!.click();
+}
+
+afterEach(() => {
+  unmountCurrent();
+  document.body.replaceChildren();
+  vi.resetAllMocks();
+});
+
+describe("Browse page reply ownership", () => {
+  it.each(["success", "error"])(
+    "drops a stale describe %s before it can start a page",
+    async (outcome) => {
+      const old = deferred<ObjectInfo>();
+      const current = deferred<BrowsePage>();
+      ipc.describeObject.mockReturnValueOnce(old.promise);
+      ipc.browsePage.mockReturnValueOnce(current.promise);
+      const { object, operation } = mountPanel(table("events"));
+      await settle();
+      expect(ipc.describeObject).toHaveBeenCalledWith(sid, "events");
+
+      object.current = table("labels", "active_column");
+      await settle();
+      expect(ipc.browsePage).toHaveBeenCalledWith(sid, "labels", null, null, null, null, 0);
+      if (outcome === "success") old.resolve(table("events", "stale_column"));
+      else old.reject(new Error("stale describe failure"));
+      await settle();
+      expect(ipc.browsePage).toHaveBeenCalledTimes(1);
+      expect(text()).not.toContain("stale_column");
+      expect(alertText()).toBeNull();
+      expect(operation).toHaveBeenLastCalledWith(true);
+
+      current.resolve(page("labels", "active label"));
+      await settle();
+      expect(text()).toContain("active label");
+      expect(operation).toHaveBeenLastCalledWith(false);
+    },
+  );
+
+  it("clears old rows on an object change and ignores the old page after new rows arrive", async () => {
+    const old = deferred<BrowsePage>();
+    const current = deferred<BrowsePage>();
+    ipc.browsePage
+      .mockResolvedValueOnce(page("events", "original event", 0, true))
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise);
+    const { object, panel } = mountPanel(table("events", "value"));
+    await settle();
+    expect(text()).toContain("original event");
+    panel.nextPage();
+    object.current = table("labels", "value");
+    await settle();
+    expect(text()).not.toContain("original event");
+    expect(text()).toContain("Loading page…");
+
+    current.resolve(page("labels", "active label"));
+    await settle();
+    old.resolve(page("events", "stale event", 1, true));
+    await settle();
+    expect(text()).toContain("active label");
+    expect(text()).not.toContain("stale event");
+    expect(button("Next").disabled).toBe(true);
+  });
+
+  it("keeps the active same-object view loading after a superseded request fails", async () => {
+    const old = deferred<BrowsePage>();
+    const current = deferred<BrowsePage>();
+    ipc.browsePage
+      .mockResolvedValueOnce(page("events", "first event", 0, true))
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise);
+    const { panel, operation } = mountPanel(table("events", "value"));
+    await settle();
+    button("Next").click();
+    expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 1);
+    panel.resetView();
+    expect(ipc.browsePage).toHaveBeenLastCalledWith(sid, "events", null, null, null, null, 0);
+
+    old.reject(new Error("obsolete page failure"));
+    await settle();
+    expect(alertText()).toBeNull();
+    expect(operation).toHaveBeenLastCalledWith(true);
+    expect(text()).toContain("first event");
+
+    current.resolve(page("events", "new first event"));
+    await settle();
+    expect(text()).toContain("new first event");
+    expect(operation).toHaveBeenLastCalledWith(false);
+  });
+
+  it("shows current describe and page failures and clears them after a successful refresh", async () => {
+    ipc.describeObject
+      .mockRejectedValueOnce(new Error("column details unavailable"))
+      .mockResolvedValueOnce(table("events", "value"));
+    ipc.browsePage
+      .mockResolvedValueOnce(page("events", "usable first page"))
+      .mockRejectedValueOnce(new Error("page unavailable"))
+      .mockResolvedValueOnce(page("events", "recovered page"));
+    const { panel } = mountPanel(table("events"));
+    await settle();
+    expect(text()).toContain("usable first page");
+    expect(alertText()).toContain("column details unavailable");
+
+    panel.refreshPage();
+    await settle();
+    expect(alertText()).toBe("page unavailable");
+
+    panel.refreshPage();
+    await settle();
+    expect(alertText()).toBeNull();
+    expect(text()).toContain("recovered page");
+    expect(ipc.describeObject).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates a pending describe on disconnect start and can refresh after close fails", async () => {
+    const old = deferred<ObjectInfo>();
+    ipc.describeObject
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(table("events", "value"));
+    ipc.browsePage.mockResolvedValueOnce(page("events", "available after close failed"));
+    const { panel, closing, operation } = mountPanel(table("events"));
+    await settle();
+    closing.current = true;
+    await settle();
+    expect(operation).toHaveBeenLastCalledWith(false);
+    panel.refreshPage();
+    expect(ipc.describeObject).toHaveBeenCalledTimes(1);
+    closing.current = false;
+    await settle();
+    old.resolve(table("events", "obsolete_column"));
+    await settle();
+    expect(ipc.browsePage).not.toHaveBeenCalled();
+
+    panel.refreshPage();
+    await settle();
+    expect(text()).toContain("available after close failed");
+    expect(text()).not.toContain("obsolete_column");
+  });
+
+  it("does not start a page when a describe resolves after unmount", async () => {
+    const pending = deferred<ObjectInfo>();
+    ipc.describeObject.mockReturnValueOnce(pending.promise);
+    mountPanel(table("events"));
+    await settle();
+    unmountCurrent();
+    pending.resolve(table("events", "value"));
+    await settle();
+    expect(ipc.browsePage).not.toHaveBeenCalled();
+  });
+});
+
+describe("Schema reply ownership", () => {
+  it.each(["success", "error"])(
+    "ignores a stale discovery %s after refresh publishes the current cache",
+    async (outcome) => {
+      const old = deferred<DiscoverResult>();
+      const fresh = schema(table("labels"));
+      ipc.discover.mockReturnValueOnce(old.promise).mockResolvedValueOnce(fresh);
+      const { sidebar, publish } = mountSidebar();
+      await settle();
+      await sidebar.refreshMetadata();
+      if (outcome === "success") old.resolve(schema(table("obsolete_events")));
+      else old.reject(new Error("obsolete discovery failure"));
+      await settle();
+      expect(publish.mock.calls).toEqual([[fresh.objects]]);
+      expect(text()).toContain("labels");
+      expect(text()).not.toContain("obsolete_events");
+      expect(alertText()).toBeNull();
+      expect(treeItem("labels").tabIndex).toBe(0);
+    },
+  );
+
+  it.each(["success", "error"])(
+    "drops a stale column %s without clearing the reopened branch's request",
+    async (outcome) => {
+      const initial = schema(table("events"));
+      const fresh = schema(table("events"), table("labels"));
+      const old = deferred<ObjectInfo>();
+      const current = deferred<ObjectInfo>();
+      ipc.discover.mockResolvedValueOnce(initial).mockResolvedValueOnce(fresh);
+      ipc.describeObject.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+      const { sidebar, publish } = mountSidebar();
+      await settle();
+      await settle();
+      expand("events");
+      await sidebar.refreshMetadata();
+      await settle();
+      expand("events");
+      if (outcome === "success") old.resolve(table("events", "stale_column"));
+      else old.reject(new Error("stale column failure"));
+      await settle();
+      expect(text()).toContain("Loading columns…");
+      expect(text()).not.toContain("stale_column");
+      expect(alertText()).toBeNull();
+      expect(publish.mock.calls).toEqual([[initial.objects], [fresh.objects]]);
+
+      const detailed = table("events", "active_column");
+      current.resolve(detailed);
+      await settle();
+      expect(text()).toContain("active_column");
+      expect(publish).toHaveBeenLastCalledWith([detailed, table("labels")]);
+    },
+  );
+
+  it("keeps sibling objects usable and lets the keyboard retry a failed branch", async () => {
+    ipc.discover.mockResolvedValue(schema(table("events"), table("labels")));
+    ipc.describeObject
+      .mockRejectedValueOnce(new Error("events columns unavailable"))
+      .mockResolvedValueOnce(table("events", "active_column"));
+    const { sidebar, select } = mountSidebar();
+    await settle();
+    const events = treeItem("events");
+    events.focus();
+    key(events, "ArrowRight");
+    await settle();
+    expect(events.querySelector("[role='alert']")?.textContent).toContain(
+      "events columns unavailable",
+    );
+    key(events, "ArrowDown");
+    expect(document.activeElement).toBe(treeItem("labels"));
+    key(treeItem("labels"), "Enter");
+    expect(select).toHaveBeenLastCalledWith(table("labels"));
+
+    key(treeItem("labels"), "ArrowUp");
+    key(events, "ArrowRight");
+    await settle();
+    expect(alertText()).toBeNull();
+    key(events, "ArrowRight");
+    expect(document.activeElement?.textContent).toContain("active_column");
+
+    await sidebar.refreshMetadata();
+    await settle();
+    expect(document.activeElement).toBe(events);
+    expect(events.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the current tree on a refresh error and clears the alert when a retry succeeds", async () => {
+    ipc.discover
+      .mockResolvedValueOnce(schema(table("events")))
+      .mockRejectedValueOnce(new Error("schema unavailable"))
+      .mockResolvedValueOnce(schema(table("labels")));
+    const { sidebar, publish } = mountSidebar();
+    await settle();
+    await sidebar.refreshMetadata();
+    await settle();
+    expect(alertText()).toBe("schema unavailable");
+    expect(text()).toContain("events");
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    await sidebar.refreshMetadata();
+    await settle();
+    expect(alertText()).toBeNull();
+    expect(text()).toContain("labels");
+    expect(text()).not.toContain("events");
+    expect(publish).toHaveBeenLastCalledWith([table("labels")]);
+  });
+
+  it("does not republish a discovery after disconnect start or unmount", async () => {
+    const old = deferred<DiscoverResult>();
+    const pending = deferred<DiscoverResult>();
+    ipc.discover.mockReturnValueOnce(old.promise).mockReturnValueOnce(pending.promise);
+    const { sidebar, closing, publish } = mountSidebar();
+    await settle();
+    closing.current = true;
+    await settle();
+    await sidebar.refreshMetadata();
+    expect(ipc.discover).toHaveBeenCalledTimes(1);
+    closing.current = false;
+    await settle();
+    old.resolve(schema(table("obsolete_events")));
+    await settle();
+    expect(publish).not.toHaveBeenCalled();
+    expect(text()).toContain("Refresh metadata to load the schema.");
+
+    const refresh = sidebar.refreshMetadata();
+    expect(ipc.discover).toHaveBeenCalledTimes(2);
+    unmountCurrent();
+    pending.resolve(schema(table("unmounted_events")));
+    await refresh;
+    expect(publish).not.toHaveBeenCalled();
+  });
+});

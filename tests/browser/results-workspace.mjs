@@ -1,0 +1,794 @@
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+
+let browser;
+before(async () => {
+  browser = await chromium.launch();
+});
+after(async () => {
+  await browser?.close();
+});
+
+const firstValue = "x".repeat(159) + "😀" + "é".repeat(5000);
+
+async function connectedPage(t, connect = true) {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 700 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  // Intercept the whole origin, including the optional installed-help probe.
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const asset = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    if (
+      url.origin === "https://renderer.invalid" &&
+      /^(index\.html|assets\/[\w.-]+)$/.test(asset)
+    ) {
+      return route.fulfill({ path: resolve("dist", asset) });
+    }
+    return route.fulfill({ status: 404, body: "" });
+  });
+  await page.addInitScript((text) => {
+    const columns = Array.from({ length: 90 }, (_, i) => "column_" + i);
+    const object = { name: "items", kind: "table", columns: [] };
+    const rows = Array.from({ length: 240 }, (_, r) =>
+      columns.map((_, c) => ({
+        kind: "text",
+        value: r === 0 && c === 0 ? text : r + "," + c,
+      })),
+    );
+    let offset = 0;
+    window.exportStatus = "cancelled";
+    window.starts = 0;
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value) => {
+          window.copied = value;
+        },
+      },
+    });
+    function batch() {
+      const part = rows.slice(offset, offset + 100);
+      offset += part.length;
+      return {
+        columns,
+        rows: part,
+        truncated: offset < rows.length,
+        next_token: offset < rows.length ? String(offset) : null,
+      };
+    }
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        switch (cmd) {
+          case "connect_sqlite":
+            return {
+              status: "connected",
+              session: { session_id: "fixture", engine: "sqlite", read_only: true },
+            };
+          case "load_draft":
+            return "SELECT * FROM items";
+          case "save_draft":
+            return;
+          case "discover":
+            return { objects: [object, { ...object, name: "other_table" }], truncated: false };
+          case "describe_object":
+            return object;
+          case "get_all_preferences":
+          case "list_history":
+            return [];
+          case "review_statement":
+            return {
+              class: "read_only",
+              review_id: null,
+              primary_verb: "SELECT",
+              multi_statement: false,
+              destructive: false,
+            };
+          case "start_query":
+            offset = 0;
+            window.starts++;
+            return batch();
+          case "next_batch":
+            if (args.token !== String(offset)) throw new Error("Wrong preview token");
+            return batch();
+          case "browse_page":
+            return {
+              object_name: "items",
+              columns,
+              rows: rows.slice(0, 100),
+              page: 0,
+              page_size: 100,
+              truncated: false,
+              paging: "unstable",
+              total_known: false,
+            };
+          case "export_query":
+            return {
+              status: window.exportStatus,
+              summary: { rows_written: 1, bytes_written: 13, format: "csv", truncated: false },
+            };
+          default:
+            throw new Error("Unexpected native command: " + cmd);
+        }
+      },
+    };
+  }, firstValue);
+  await page.goto("https://renderer.invalid");
+  await page.getByText("Open a SQLite file (Mod+O). New sessions start read-only.").waitFor();
+  if (!connect) return page;
+  await page.keyboard.press("Control+o");
+  await page.locator("textarea.sql").waitFor();
+  return page;
+}
+
+async function openGrid(page, pane) {
+  if (pane === "Query") {
+    await page.locator("textarea.sql").focus();
+    await page.keyboard.press("Control+Enter");
+  } else {
+    await page.getByRole("treeitem").first().focus();
+    await page.keyboard.press("Enter");
+  }
+  const grid = page.getByRole("grid");
+  await grid.getByRole("gridcell").first().waitFor();
+  return grid;
+}
+
+test("a terminal byte-limited reply keeps earlier rows and stops pulling", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.pulls = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "next_batch") {
+        window.pulls.push(args.token);
+        if (window.pulls.length > 1) throw new Error("no remaining batch");
+        return { columns: [], rows: [], truncated: true, next_token: null };
+      }
+      return base(command, args);
+    };
+  });
+  const grid = await openGrid(page, "Query");
+  await page.getByText(/Showing the first 100 rows/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.pulls), ["100"]);
+  assert.equal(await grid.getAttribute("aria-rowcount"), "101");
+  assert.equal(await page.locator(".query-panel [role=alert]").count(), 0);
+  assert.ok(await page.getByRole("button", { name: "Run", exact: true }).isEnabled());
+});
+
+test("clearing a visible preview discards an in-flight reply", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.pulls = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "next_batch" && ++window.pulls === 1) {
+        await new Promise((resolve) => {
+          window.releasePull = resolve;
+        });
+      }
+      return base(command, args);
+    };
+  });
+  const grid = await openGrid(page, "Query");
+  await page.getByText("Loading more…").waitFor();
+  await page.getByRole("menubar").getByText("Query", { exact: true }).click();
+  await page.getByRole("menuitem", { name: /Clear result/ }).click();
+  await grid.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.releasePull());
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.pulls), 1);
+  assert.equal(await grid.count(), 0);
+  assert.equal(await page.locator("textarea.sql").inputValue(), "SELECT * FROM items");
+});
+
+test("an older Browse page cannot replace the selected table", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd !== "browse_page") return base(cmd, args);
+      const name = args.request.object_name;
+      if (name === "items") {
+        await new Promise((resolve) => {
+          window.releaseOldPage = resolve;
+        });
+      }
+      return {
+        ...(await base(cmd, args)),
+        object_name: name,
+        columns: ["source"],
+        rows: [[{ kind: "text", value: name }]],
+      };
+    };
+  });
+  await page.getByRole("treeitem").first().press("Enter");
+  await page.waitForFunction(() => typeof window.releaseOldPage === "function");
+  await page.getByRole("treeitem").first().press("ArrowDown");
+  assert.equal(await page.locator('[role="treeitem"]:focus .objname').textContent(), "other_table");
+  await page.keyboard.press("Enter");
+  const cell = page.getByRole("gridcell", { name: "other_table", exact: true });
+  await cell.waitFor();
+  await page.evaluate(() => window.releaseOldPage());
+  await settle(page);
+  assert.equal(await cell.count(), 1);
+});
+
+for (const timing of ["classification pending", "review visible"]) {
+  test("switching databases discards the original write review · " + timing, async (t) => {
+    const page = await connectedPage(t);
+    const sql = "UPDATE items SET label = 'reviewed' WHERE id = 1";
+    await page.evaluate(() => {
+      const base = window.__TAURI_INTERNALS__.invoke;
+      window.closedSessions = [];
+      window.submittedWrites = [];
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        switch (command) {
+          case "connect_sqlite":
+            await new Promise((resolve) => {
+              window.finishPicker = resolve;
+            });
+            return {
+              status: "connected",
+              session: { session_id: "second", engine: "sqlite", read_only: true },
+            };
+          case "close_session":
+            window.closedSessions.push(args.sessionId);
+            return;
+          case "review_statement":
+            if (args.sessionId === "fixture") {
+              await new Promise((resolve) => {
+                window.finishFirstReview = resolve;
+              });
+            }
+            return {
+              class: "data_write",
+              primary_verb: "UPDATE",
+              multi_statement: false,
+              destructive: false,
+              review_id: "review-" + args.sessionId,
+            };
+          case "request_change_session":
+            return { session_id: args.sessionId, engine: "sqlite", read_only: false };
+          case "execute_mutation":
+            window.submittedWrites.push(args);
+            return { rows_affected: 1 };
+          default:
+            return base(command, args);
+        }
+      };
+    });
+    const editor = page.locator("textarea.sql");
+    const dialog = page.getByRole("dialog");
+    await editor.fill(sql);
+    await openGrid(page, "Browse");
+    await page.keyboard.press("Control+Enter");
+    await page.waitForFunction(() => typeof window.finishFirstReview === "function");
+    await editor.waitFor({ state: "visible" });
+    await page.keyboard.press("Control+o");
+    await page.waitForFunction(() => typeof window.finishPicker === "function");
+    if (timing === "review visible") {
+      await page.evaluate(() => window.finishFirstReview());
+      await dialog.waitFor();
+    }
+
+    await page.evaluate(() => window.finishPicker());
+    await page.waitForFunction(() => window.closedSessions.length === 1);
+    if (timing === "classification pending") {
+      await page.evaluate(() => window.finishFirstReview());
+    }
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.closedSessions), ["fixture"]);
+    assert.equal(await dialog.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.submittedWrites), []);
+    assert.equal(await editor.inputValue(), sql);
+
+    // The preserved draft needs a new review and approval on the replacement.
+    const browseGrid = await openGrid(page, "Browse");
+    await browseGrid.getByRole("gridcell").first().focus();
+    await page.keyboard.press("Control+Enter");
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.ok(
+      await editor.evaluate((input) => document.activeElement === input),
+      "dismissing a review opened from a Browse cell returns focus to the SQL editor",
+    );
+    await page.keyboard.press("Control+Enter");
+    await dialog.getByRole("button", { name: /Enable write mode/ }).click();
+    await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await page.getByText("Statement applied — rows affected: 1.").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.submittedWrites), [
+      { sessionId: "second", sql, confirmedSql: sql, typedWord: null, reviewId: "review-second" },
+    ]);
+  });
+}
+
+// Give scroll events, resize observers and the frame-coalesced render time to settle.
+async function settle(page) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      ),
+  );
+}
+
+async function reachableRow(page, grid) {
+  const pane = page.locator(".workspace-pane:not([hidden])");
+  const scroller = grid.locator("..");
+  assert.ok(await scroller.evaluate((el) => el.clientHeight >= 64), "room for header and data");
+  // Each size starts above the results, even if the previous size scrolled the pane.
+  await pane.evaluate((el) => el.scrollTo(0, 0));
+  await scroller.evaluate((el) => el.scrollTo(0, 0));
+  await settle(page);
+  const box = await pane.boundingBox();
+  await page.mouse.move(box.x + 5, box.y + 10);
+  await page.mouse.wheel(0, 700);
+  await page.waitForFunction(
+    (workspace) => {
+      const cell = workspace.querySelector('[role="gridcell"]');
+      if (!cell || workspace.scrollTop === 0) return false;
+      const r = cell.getBoundingClientRect();
+      return document.elementFromPoint(r.left + 5, r.top + r.height / 2) === cell;
+    },
+    await pane.elementHandle(),
+  );
+}
+
+for (const pane of ["Query", "Browse"]) {
+  test(pane + " grid remains reachable in a short pane", async (t) => {
+    const page = await connectedPage(t);
+    const grid = await openGrid(page, pane);
+    if (pane === "Query") {
+      const editor = page.locator("textarea.sql");
+      await editor.evaluate((el) => {
+        el.style.height = "550px";
+      });
+      await reachableRow(page, grid);
+      await editor.evaluate((el) => {
+        el.style.height = "";
+      });
+    }
+    await page.setViewportSize({ width: 512, height: 350 });
+    await reachableRow(page, grid);
+    await grid.getByRole("columnheader").first().focus();
+    for (const key of ["ArrowDown", "PageDown"]) {
+      await page.keyboard.press(key);
+      await settle(page);
+      assert.ok(
+        await page.evaluate(() => {
+          const cell = document.activeElement;
+          const r = cell.getBoundingClientRect();
+          return (
+            cell.getAttribute("role") === "gridcell" &&
+            document.elementFromPoint(r.left + 5, r.top + r.height / 2) === cell
+          );
+        }),
+        "the focused row stays visible in the short workspace",
+      );
+    }
+  });
+
+  test(pane + " grid covers a tall viewport while keeping the DOM bounded", async (t) => {
+    const page = await connectedPage(t);
+    const grid = await openGrid(page, pane);
+    const scroller = grid.locator("..");
+    await page.setViewportSize({ width: 1536, height: 2100 });
+    for (const offset of [0, 320, 640]) {
+      await scroller.evaluate((el, y) => el.scrollTo(y === 0 ? 0 : el.scrollWidth, y), offset);
+      await settle(page);
+      const view = await scroller.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const sample = document.elementFromPoint(r.right - 28, r.bottom - 28);
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_ALL);
+        let nodes = 1;
+        while (walker.nextNode()) nodes++;
+        return {
+          height: el.clientHeight,
+          hit: sample?.getAttribute("role"),
+          nodes,
+          lastColumn: el
+            .querySelector("tbody tr[aria-rowindex] td[role=gridcell]:last-of-type")
+            ?.getAttribute("aria-colindex"),
+        };
+      });
+      assert.ok(view.height > 1500, "use the available height");
+      assert.equal(view.hit, "gridcell", "visible data should fill the viewport after scrolling");
+      assert.ok(view.nodes <= 3000, "live grid DOM nodes: " + view.nodes);
+      if (offset > 0) assert.equal(view.lastColumn, "90", "last column is reachable");
+    }
+  });
+}
+
+test("Unicode previews, hover, Inspect, copy and keyboard focus", async (t) => {
+  const page = await connectedPage(t);
+  const editor = page.locator("textarea.sql");
+  await editor.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  const ring = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return [style.outlineWidth, style.outlineStyle];
+    });
+  assert.deepEqual(await ring(), ["2px", "solid"]);
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.deepEqual(await ring(), ["2px", "solid"]);
+  await page.locator(".skip-link").focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "main-content");
+  assert.deepEqual(await ring(), ["2px", "solid"]);
+  await page.emulateMedia({ forcedColors: "none" });
+  assert.deepEqual(await ring(), ["2px", "solid"]);
+  await page.getByRole("treeitem").first().focus();
+  await page.keyboard.press("F6");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Disconnect");
+  const grid = await openGrid(page, "Query");
+  const cell = grid.getByRole("gridcell").first();
+  assert.equal(await cell.textContent(), "x".repeat(159) + "😀…");
+  const height = (await cell.boundingBox()).height;
+  assert.equal(height, 32, "supplementary characters fit the virtual row height");
+  await cell.hover();
+  assert.equal((await cell.boundingBox()).height, height);
+  await cell.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Inspect value/i }).click();
+  const dialog = page.getByRole("dialog", { name: /Inspect value.*column_0.*row 1/ });
+  assert.equal(await dialog.locator("textarea").first().inputValue(), firstValue);
+  await dialog.getByRole("button", { name: "Copy display value" }).click();
+  assert.equal(await page.evaluate(() => window.copied), firstValue);
+});
+
+test("restored-draft notice follows editing and export outcomes", async (t) => {
+  const page = await connectedPage(t);
+  const notice = page.getByText("Draft restored. It has not been run.", { exact: true });
+  const button = page.getByRole("button", { name: "Export query SQL", exact: true });
+  await notice.waitFor();
+  assert.equal(await page.evaluate(() => window.starts), 0);
+  await button.click();
+  await page.getByText("Export cancelled.", { exact: true }).waitFor();
+  assert.ok(await notice.isVisible());
+  await page.evaluate(() => {
+    window.exportStatus = "completed";
+  });
+  await button.click();
+  await page.getByText("Exported 1 rows (13 bytes).", { exact: true }).waitFor();
+  await notice.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.keyboard.press("Control+o");
+  await notice.waitFor();
+  await page.locator("textarea.sql").fill("");
+  await notice.waitFor({ state: "hidden" });
+});
+
+test("scroll bursts render the final position and keyboard paging retains focus", async (t) => {
+  const page = await connectedPage(t);
+  const grid = await openGrid(page, "Query");
+  const scroller = grid.locator("..");
+  await settle(page);
+  const frames = await scroller.evaluate((el) => {
+    const schedule = window.requestAnimationFrame;
+    let count = 0;
+    window.requestAnimationFrame = (callback) => {
+      count++;
+      return schedule.call(window, callback);
+    };
+    try {
+      for (const offset of [320, 640]) {
+        el.scrollTop = offset;
+        el.dispatchEvent(new Event("scroll"));
+      }
+    } finally {
+      window.requestAnimationFrame = schedule;
+    }
+    return count;
+  });
+  assert.equal(frames, 1);
+  await settle(page);
+  const mounted = await grid
+    .locator("tbody tr[aria-rowindex]")
+    .evaluateAll((rows) => rows.map((row) => Number(row.getAttribute("aria-rowindex"))));
+  assert.ok(mounted[0] > 2 && mounted.includes(22), "render the window around final scrollTop 640");
+  await scroller.evaluate((el) => el.scrollTo(0, 0));
+  await settle(page);
+  await grid.getByRole("columnheader").first().focus();
+  await page.keyboard.press("ArrowDown");
+  await settle(page);
+  const focusedRow = () =>
+    page.evaluate(() =>
+      Number(document.activeElement.closest("tr")?.getAttribute("aria-rowindex")),
+    );
+  assert.equal(await focusedRow(), 2);
+  await page.keyboard.press("PageDown");
+  await settle(page);
+  assert.ok((await focusedRow()) > 2, "PageDown keeps focus in a later result row");
+  for (const modifier of ["Control", "Meta"]) {
+    await page.keyboard.press(modifier + "+Home");
+    await settle(page);
+    await page.keyboard.press(modifier + "+End");
+    await settle(page);
+    assert.equal(await focusedRow(), 241, "focus follows the last row as it mounts");
+    assert.equal(
+      await page.evaluate(() => document.activeElement.getAttribute("aria-colindex")),
+      "90",
+    );
+  }
+});
+
+async function menu(page, name) {
+  await page.getByRole("menubar").getByRole("menuitem", { name, exact: true }).click();
+  return page.getByRole("menu");
+}
+
+test("active cell follows clicks, arrows and Shift+F10 across workspaces", async (t) => {
+  const page = await connectedPage(t);
+  const grid = await openGrid(page, "Query");
+  await grid.getByText("1,1", { exact: true }).click();
+  await grid.getByText("2,2", { exact: true }).click();
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.locator(":focus").textContent(), "2,1");
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Copy raw value" }).click();
+  assert.equal(await page.evaluate(() => window.copied), "2,1");
+  await grid.getByText("1,2", { exact: true }).click();
+  await (await menu(page, "Data")).getByText("Inspect value").click();
+  const dialog = page.getByRole("dialog", { name: /Inspect value.*column_2.*row 2/ });
+  assert.equal(await dialog.locator("textarea").first().inputValue(), "1,2");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(":focus").textContent(), "1,2");
+
+  const browse = await openGrid(page, "Browse");
+  await browse.getByRole("columnheader").first().click();
+  const data = await menu(page, "Data");
+  assert.equal(await data.getByRole("menuitem", { name: /Inspect value/ }).getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  await (await menu(page, "Edit")).getByText("Copy", { exact: true }).click();
+  assert.equal(await page.evaluate(() => window.copied), "items", "selected object, never hidden Query data");
+  await page.getByRole("tab", { name: "Browse" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.getByRole("tab", { name: "Query" }).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("End");
+  assert.equal(await page.locator(":focus").textContent(), "Browse");
+});
+
+test("Browse retires scrolled targets, resets each page and refreshes open Activity", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    let count = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "list_history") {
+        if (!count) return new Promise((resolve) => { window.finishOldList = () => resolve([]); });
+        return [{ sql: "SELECT page " + count, kind: "read", outcome: "succeeded", executed_at: 1 }];
+      }
+      const result = await base(command, args);
+      if (command === "browse_page") {
+        result.page = count++;
+        result.truncated = count === 1;
+        if (count === 2) result.rows = result.rows.slice(5, 6);
+      }
+      return result;
+    };
+  });
+  const toggle = page.getByRole("button", { name: "Activity", exact: true });
+  await toggle.click();
+  const grid = await openGrid(page, "Browse");
+  await page.getByText("Paging method: unstable offset.").waitFor();
+  await page.getByText("SELECT page 1").waitFor();
+  await page.evaluate(() => window.finishOldList());
+  await settle(page);
+  assert.ok(await page.getByText("SELECT page 1").isVisible());
+  await toggle.click();
+  await grid.getByText("1,1", { exact: true }).click();
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menu").waitFor();
+  const scroll = grid.locator("..");
+  await scroll.evaluate((el) => el.scrollTo(el.scrollWidth, el.scrollHeight));
+  await settle(page);
+  assert.equal(await page.getByRole("menu").count(), 0, "retire the cell menu with its target");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  assert.equal(await grid.locator('[tabindex="0"]').count(), 1);
+  assert.equal(await grid.locator(":focus").getAttribute("role"), "columnheader");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await grid.locator(":focus").getAttribute("role"), "gridcell");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByText("Page 2", { exact: true }).waitFor();
+  await settle(page);
+  assert.deepEqual(await scroll.evaluate((el) => [el.scrollTop, el.scrollLeft]), [0, 0]);
+  assert.equal(await grid.locator('[tabindex="0"]').textContent(), "column_0");
+  assert.equal(await grid.getByRole("gridcell").first().textContent(), "5,0");
+});
+
+test("malformed rows and inline binary values stay inert beside usable data", async (t) => {
+  const page = await connectedPage(t);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    const good = { kind: "text", value: "kept" };
+    const bad = { kind: "binary", value: { byte_length: 1, content: { kind: "inline_base64", value: "%" } } };
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "start_query") {
+        return { columns: [], rows: [null, [bad, good], [good]], truncated: false };
+      }
+      return base(command, args);
+    };
+  });
+  const grid = await openGrid(page, "Query");
+  assert.equal(await grid.getByText("Unavailable", { exact: true }).count(), 5);
+  await grid.getByRole("gridcell").nth(2).focus();
+  await page.keyboard.press("Shift+F10");
+  assert.equal(await page.getByRole("menu").count(), 0);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Copy display value" }).click();
+  assert.equal(await page.evaluate(() => window.copied), "kept");
+  assert.deepEqual(errors, []);
+});
+
+test("landmarks, roving menu focus and compact layout at 512 by 350", async (t) => {
+  const page = await connectedPage(t, false);
+  await page.setViewportSize({ width: 512, height: 350 });
+  await page.locator(".skip-link").focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator(":focus").getAttribute("id"), "main-content");
+  await page.keyboard.press("F6");
+  assert.equal(await page.locator(":focus").innerText(), "File");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator(":focus").innerText(), "Edit");
+  assert.equal(await page.getByRole("menubar").locator('[tabindex="0"]').count(), 1);
+  await page.keyboard.press("F6");
+  assert.equal(await page.locator(":focus").innerText(), "Open SQLite Database");
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  await editor.waitFor();
+  for (const name of ["Data", "View", "Help"]) {
+    const popup = await menu(page, name);
+    const box = await popup.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 512 && box.y + box.height <= 350, name);
+    await page.mouse.click(15, 322);
+    assert.equal(await popup.count(), 0);
+  }
+  await menu(page, "File");
+  await editor.focus();
+  assert.equal(await page.getByRole("menu").count(), 0);
+  await page.keyboard.press("F10");
+  assert.equal(await page.locator(":focus").innerText(), "File");
+  for (const pane of ["Query", "Browse"]) {
+    await openGrid(page, pane);
+    await settle(page);
+    const widths = await page.evaluate(() =>
+      ["body", ".sidebar", ".workspace-pane:not([hidden])"].map((selector) => {
+        const el = document.querySelector(selector);
+        return el.scrollWidth - el.clientWidth;
+      }),
+    );
+    assert.deepEqual(widths, [0, 0, 0], pane);
+  }
+});
+
+test("palette isolates shortcuts and pointer input, Settings wraps reverse Tab", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.commands = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      window.commands.push(command);
+      return base(command, args);
+    };
+  });
+  const editor = page.locator("textarea.sql");
+  await editor.focus();
+  await page.keyboard.press("Control+k");
+  const input = page.getByRole("combobox", { name: /Search commands/ });
+  await page.keyboard.press("End");
+  assert.ok(await input.evaluate((el) => {
+    const option = document.getElementById(el.getAttribute("aria-activedescendant")).getBoundingClientRect();
+    const list = document.getElementById(el.getAttribute("aria-controls")).getBoundingClientRect();
+    return option.top >= list.top && option.bottom <= list.bottom;
+  }), "the highlighted command stays in view");
+  await input.fill("Run current");
+  for (const key of ["F6", "F1", "F10", "Control+o", "Control+Enter", "Meta+Enter", "Control+t"]) {
+    await page.keyboard.press(key);
+    assert.ok(await input.evaluate((el) => el === document.activeElement), key);
+  }
+  for (const selector of [".banner button", ".statusbar .mode-toggle", ".statusbar .activity-toggle"]) {
+    const box = await page.locator(selector).first().boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await page.locator('[role="menu"], [role="dialog"]').count(), 1);
+    assert.equal(await page.locator(".activity-toggle").getAttribute("aria-pressed"), "false");
+  }
+  assert.deepEqual(await page.evaluate(() => window.commands), []);
+  await page.keyboard.press("Escape");
+  assert.ok(await editor.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Control+k");
+  await input.fill("Settings");
+  await page.keyboard.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.waitFor();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.locator(":focus").innerText(), "Close");
+  await page.keyboard.press("Tab");
+  assert.match(await page.locator(":focus").innerText(), /Clear all activity/);
+  await page.keyboard.press("Escape");
+  assert.ok(await editor.evaluate((el) => el === document.activeElement));
+});
+
+test("late write classification cannot stack a review on the command palette", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.writes = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "review_statement") {
+        await new Promise((resolve) => { window.finishReview = resolve; });
+        return { class: "data_write", primary_verb: "UPDATE", multi_statement: false,
+          destructive: false, review_id: "fixture" };
+      }
+      if (command === "execute_mutation") window.writes++;
+      return base(command, args);
+    };
+  });
+  await page.locator("textarea.sql").fill("UPDATE items SET label = 'example'");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForFunction(() => window.finishReview !== undefined);
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox", { name: /Search commands/ }).waitFor();
+  await page.evaluate(() => window.finishReview());
+  await settle(page);
+  assert.equal(await page.locator('[role="dialog"]').count(), 1);
+  await page.keyboard.press("Escape");
+  await page.getByText(/Nothing executed.*run again to review/).waitFor();
+  assert.equal(await page.evaluate(() => window.writes), 0);
+});
+
+test("finishing Browse preserves a running Query and its Cancel command", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "start_query") await new Promise((resolve) => { window.finishQuery = resolve; });
+      return base(command, args);
+    };
+  });
+  await page.locator("textarea.sql").focus();
+  await page.keyboard.press("Control+Enter");
+  await page.waitForFunction(() => window.finishQuery !== undefined);
+  await openGrid(page, "Browse");
+  const popup = await menu(page, "Query");
+  const cancel = popup.getByRole("menuitem", { name: /Cancel/ });
+  assert.equal(await cancel.getAttribute("aria-disabled"), "false");
+  await page.evaluate(() => window.finishQuery());
+  await settle(page);
+  assert.equal(await cancel.getAttribute("aria-disabled"), "true");
+});
+
+test("Run from Browse cannot borrow an old Query cell during a delayed read", async (t) => {
+  const page = await connectedPage(t);
+  const query = await openGrid(page, "Query");
+  await query.getByText("1,1", { exact: true }).click();
+  const browse = await openGrid(page, "Browse");
+  await browse.getByText("2,2", { exact: true }).click();
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "start_query") await new Promise((resolve) => { window.releaseRead = resolve; });
+      return base(command, args);
+    };
+  });
+  await page.keyboard.press("Control+Enter");
+  await page.waitForFunction(() => window.releaseRead !== undefined);
+  assert.ok(await page.locator("textarea.sql").evaluate((el) => el === document.activeElement));
+  const data = await menu(page, "Data");
+  const raw = data.getByRole("menuitem", { name: /Copy raw value/ });
+  assert.equal(await raw.getAttribute("aria-disabled"), "true");
+  await page.evaluate(() => window.releaseRead());
+  await page.waitForFunction(() => window.starts === 2);
+  assert.equal(await raw.getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  await query.getByText("3,1", { exact: true }).click();
+  await (await menu(page, "Data")).getByText("Copy raw value").click();
+  assert.equal(await page.evaluate(() => window.copied), "3,1");
+});

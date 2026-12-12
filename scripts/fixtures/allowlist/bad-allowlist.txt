@@ -1,0 +1,16 @@
+# SYNTHETIC BAD package-allowlist fixture for scripts/verify-package-allowlist.sh.
+#
+# This manifest is INTENTIONALLY WRONG: it lists forbidden paths in the ALLOW
+# set (/internal-wiki/, target/, *.pem). The verifier MUST reject it (exit 1).
+# Contrast with the good manifest at scripts/package-allowlist.txt (passes).
+#
+# Format mirrors the real manifest (ALLOW:/DENY: directives).
+
+ALLOW: src/
+ALLOW: /internal-wiki/
+ALLOW: target/
+ALLOW: node_modules/
+ALLOW: *.pem
+ALLOW: README.md
+
+DENY: logs/

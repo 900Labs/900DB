@@ -1,0 +1,62 @@
+# Troubleshooting
+
+> **Pre-release.** The cases below match the SQLite development build. Engine-specific package commands and a diagnostic bundle are planned.
+
+900DB aims to classify failures rather than display “Something went wrong.” Expected categories include DNS/network, timeout, TLS/certificate, authentication, authorization, missing database/file, syntax, constraint, lock/busy, cancellation, transaction-aborted, connection-lost, unsupported, and resource limit.
+
+## Development-build cases
+
+### Cancelled Open SQLite Database
+
+Cancelling the operating-system file dialog creates no session. The start screen stays put. That is not an error.
+
+### SQLite errors in Query, Browse and Export
+
+The message identifies the failed operation and ends with a label such as `[sqlite.query]`. SQLite can include your SQL, a file path or text from a trigger in its original error. 900DB replaces that text with guidance based on the error code.
+
+- For `[sqlite.query]`, check the syntax and the table and column names in the active database. If a constraint rejected a change, check the values against the table rules.
+- For `[sqlite.connection]`, check that the database file is still in place and that you have permission to open it. If the file could not be reopened read-only, the session keeps its previous mode. Disconnect to end write access.
+
+The editor draft and local [query history](data-handling.md) can still contain the SQL you entered. Review them before sharing a screenshot.
+
+### Export file errors
+
+For `[export_io]`, check that the destination folder still exists, that you can create and rename files there, and that enough free space remains for the new export alongside any previous version. Close applications holding the destination open or try a new name in a private folder.
+
+If an export was interrupted, check the selected folder for a `.900db-` temporary file. You may need to show hidden files. Only remove it after confirming that it belongs to your interrupted export and that no export is using it. See [file safety](../user-guide/exports.md#file-safety).
+
+### Elevation refused (file not writable)
+
+If you toggle the session to read-write and the file cannot be opened for writing, the app reports that elevation failed, asks you to check the file's write permission, and keeps the session read-only.
+
+### Busy or locked database
+
+SQLite `SQLITE_BUSY` and `SQLITE_LOCKED` surface as a timeout/lock class (`sqlite.locked`). Another process may hold the writer. Wait and retry a read. 900DB does not spin forever.
+
+### Draft not saved: too large
+
+A query draft larger than 64 KiB is refused with "Draft not saved: too large." The editor text stays. It is not silently truncated.
+
+### Missing draft or Activity history
+
+900DB keeps your draft, preferences and Activity history in its own local database. If that database is damaged or its migration history has gaps, 900DB preserves the old files in the app data directory under `recovery/` and starts with an empty workspace. This process leaves the SQLite database you opened alone.
+
+Keep the preserved `.db` file together with any matching `-wal`, `-shm` and `-journal` files. They can contain sensitive SQL, including changes missing from the main file. Work on a copy of the complete set if you need to inspect it. 900DB does not automatically restore or run statements from these files.
+
+If 900DB reports that local state is unavailable, you can still query a database. Save any draft you need to keep before quitting. Close all 900DB instances and any tools using the app data directory. Check free disk space and folder permissions, leave the existing files in place, then start a single instance of 900DB.
+
+### Help package is not installed
+
+**Open local help** / `F1` stays disabled with "Help package is not installed." until you run `make help-embed` in a development checkout. Packaged help is later work.
+
+## Safe diagnostic checklist
+
+1. Confirm the active engine, profile label, and intended database/schema without posting the real endpoint publicly.
+2. Copy the redacted error code and category, not the full connection string.
+3. Reproduce with a synthetic/local fixture if possible.
+4. Check the [version matrix](../databases/version-matrix.md).
+5. Verify system time and private CA configuration for TLS failures.
+6. Use a least-privileged test role to distinguish authentication from authorization.
+7. Never attach production rows, dumps, credentials, certificate private keys, or unreviewed screenshots.
+
+The future diagnostic-bundle action will show every included field before writing a local archive. It will never upload automatically.

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "synthetic-dangerous-capability",
+  "description": "SYNTHETIC negative fixture for the M0-06 boundary verifier. A capability that grants shell:execute MUST be rejected: it would let the renderer reach a native shell (Renderer->native threat-model control). The real capabilities/default.json grants no renderer permissions.",
+  "windows": ["main"],
+  "permissions": ["shell:execute"]
+}

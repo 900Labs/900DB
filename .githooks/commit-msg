@@ -1,0 +1,27 @@
+#!/bin/sh
+# Strip Cursor / agent attribution trailers before a commit is recorded.
+# Install with: cp .githooks/commit-msg .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg
+
+msg="$1"
+tmp="${msg}.tmp"
+
+# Portable: no GNU sed -i. Drop Cursor trailers and collapse leftover blank runs.
+awk '
+  BEGIN { skip_blank = 0 }
+  {
+    line = $0
+    if (line ~ /^[Cc]o-[Aa]uthored-[Bb]y:[[:space:]]*[Cc]ursor/) next
+    if (line ~ /^[[:alnum:]-]+:.*[Cc]ursor[Aa]gent@/) next
+    if (line ~ /^Made[- ][Ww]ith:[[:space:]]*[Cc]ursor/) next
+    if (line ~ /^Made with Cursor[[:space:]]*$/) next
+    if (line ~ /^Made-with:[[:space:]]*Cursor/) next
+    if (line ~ /^[[:space:]]*$/) {
+      if (skip_blank) next
+      skip_blank = 1
+      print ""
+      next
+    }
+    skip_blank = 0
+    print
+  }
+' "$msg" > "$tmp" && mv "$tmp" "$msg"

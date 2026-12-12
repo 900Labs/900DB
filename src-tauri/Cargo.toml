@@ -1,0 +1,75 @@
+[package]
+name = "db900db-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "db900db-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0" }
+
+[dependencies]
+tauri = { version = "2.13.0" }
+db900db-core.workspace = true
+# The SPRINT-010 application core composes the M0-05 supervisor with the M0-07
+# SQLite read-only adapter (DB-0010 IPC backend). These are RUNTIME deps of the
+# shipped binary (not dev-only): `app.rs` links the REAL adapter + connector
+# contract types to open read-only connections and drive session state. The
+# desktop shell still depends INWARD only (system-architecture dependency
+# direction); it never depends on the renderer. `rusqlite` enters this crate's
+# graph only transitively via `db900db-sqlite` (bundled, no `load_extension`)
+# and — since SPRINT-026 — via `db900db-meta` (the SPRINT-025 local metadata
+# store wired behind `Db900App::with_meta_dir`; non-secret by construction).
+db900db-sqlite.workspace = true
+db900db-connectors.workspace = true
+db900db-export.workspace = true
+db900db-meta.workspace = true
+# `serde` (with `derive`) is already transitively in the graph via
+# `db900db-connectors` (the M0-04 contract types derive Serialize/Deserialize).
+# Listed here directly so the IPC command return types (`SessionInfo`,
+# `ObjectInfo`, `ColumnInfo`) can derive `Serialize` to cross the Tauri IPC
+# boundary. This adds NO new external dependency to the runtime graph; it only
+# makes the existing transitive `serde` a direct dep for the derive macro.
+# Build-time only (no network, no runtime egress). License: "MIT OR Apache-2.0".
+serde = { version = "1", features = ["derive"] }
+# Native OS dialogs for the desktop shell (the open dialog inside
+# `connect_sqlite`, the save dialog inside `export_query`, and the
+# blocking elevation/mutation confirmation dialogs) — the only places the
+# native core learns a user-chosen path or a human confirmation. Sync
+# `FileDialog`/`MessageDialog` APIs only (no async runtime; honors "no
+# tokio" — `tokio` is already transitively present via `tauri` regardless).
+# No network egress: it speaks the OS dialog APIs only.
+# License: "MIT OR Apache-2.0".
+rfd = "0.17"
+
+# Dev-only (M0-06 boundary proof). None of these enter the shipped binary:
+# `[dev-dependencies]` apply only to tests/benches/examples, never to the
+# `[[bin]]` target, so the runtime boundary still carries only `tauri` +
+# `db900db-core` (no new external runtime dependency).
+#
+# `db900db-connectors` is an internal workspace crate (already transitively in
+# the graph via core); listed here so the boundary tests can name the M0-04
+# contract types (`DbValue`, `Envelope`, `redact`, `Limits`, ...) directly and
+# exercise the REAL redactor + DoS guard rather than a reimplementation.
+#
+# `serde_json` parses the REAL `tauri.conf.json` + `capabilities/default.json`
+# (embedded at compile time via `include_str!`) so the capability/CSP verifier
+# reasons over structure, not fragile substring matches. This mirrors the
+# M0-04 connectors crate, which already uses `serde_json` as a test-only dep.
+# License: "MIT OR Apache-2.0".
+[dev-dependencies]
+db900db-connectors.workspace = true
+serde_json = "1"
+# Used by the SPRINT-010 integration test (`tests/app_connect.rs`) to CREATE a
+# synthetic writable SQLite temp database (with a table) that the read-only
+# `Db900App::connect_sqlite` then opens. Dev-only: it does not enter the shipped
+# binary. Pinned to the SQLite adapter's bundled driver. Tests enable hooks
+# to pause a statement at a known point. License: "MIT".
+rusqlite = { workspace = true, features = ["hooks"] }
+# Isolates SQLite browse fixtures and their sidecars for each test.
+tempfile = "3"

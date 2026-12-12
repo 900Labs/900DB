@@ -1,0 +1,1 @@
+{"kind":"json","value":{"kind":"object","value":{"active":{"kind":"bool","value":true},"id":{"kind":"int","value":"9007199254740993"},"name":{"kind":"string","value":"synthetic"},"nested":{"kind":"object","value":{"deep":{"kind":"int","value":"-1"}}}}}}

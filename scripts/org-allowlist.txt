@@ -1,0 +1,20 @@
+# Org identity allowlist for scripts/scan-sensitive.py
+#
+# One token per line. Lines starting with '#' are comments. A finding is
+# suppressed when its host/domain equals or ends with a domain token, or when
+# its text contains a non-domain token. These are DELIBERATE public identities
+# (org contact addresses, project names), not leaked personal information.
+#
+# Keep this list short and org-scoped. Personal names, personal emails, and
+# personal machines must never appear here.
+#
+# Example / default entries:
+900labs.com
+900 Labs
+# Deliberate disposable test-container credentials for local fixtures
+# (SPRINT-016 M0-10, fixtures/). Synthetic constants for throwaway containers
+# only; never real credentials.
+synthetic-fixture-password
+synthetic-fixture-readonly-password
+# RFC-2606 documentation hosts (example.com, host.invalid) are always safe and
+# are hard-coded in the scanner; they do not need to be listed here.

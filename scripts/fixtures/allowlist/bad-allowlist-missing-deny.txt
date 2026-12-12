@@ -1,0 +1,11 @@
+# SYNTHETIC BAD package-allowlist fixture (variant) for scripts/verify-package-allowlist.sh.
+#
+# This manifest looks plausible but omits the required DENY entries for
+# /internal-wiki/, target/, node_modules/, etc. The verifier MUST reject it
+# because the required exclusion set is incomplete (exit 1).
+
+ALLOW: src/
+ALLOW: docs/
+ALLOW: README.md
+
+DENY: logs/

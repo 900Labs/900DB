@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Check the exact objects and destination names Git proposes to send."""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    checker = Path("scripts/check_git_privacy.py")
+    if not checker.is_file():
+        print("Privacy check unavailable. Restore the checker before pushing.", file=sys.stderr)
+        return 2
+    for line in sys.stdin.buffer:
+        parts = line.split()
+        if len(parts) != 4:
+            return 2
+        _, head, remote_ref, base = parts
+        if not (re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", head)
+                and len(head) == len(base) and re.fullmatch(rb"[0-9a-f]+", base)):
+            return 2
+        zeros = b"0" * len(head)
+        if head == zeros:  # Ref deletion sends no objects.
+            continue
+        try:
+            name = remote_ref.decode("utf-8")
+        except UnicodeDecodeError:
+            return 2
+        args = [sys.executable, "-B", checker, "--head", head.decode(), "--ref-name=" + name]
+        # An empty remote ref has no trusted baseline. Check the entire ancestry.
+        if base != zeros:
+            args += ["--base", base.decode()]
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, check=False)
+        if result.returncode:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    if main():
+        sys.exit("Push stopped. Correct the privacy findings or incomplete check and retry.")

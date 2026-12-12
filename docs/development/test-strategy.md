@@ -1,0 +1,53 @@
+# Test strategy
+
+900DB treats fixtures and observable outcomes as the basis of support claims.
+
+## Layers
+
+| Layer | Purpose | Cadence |
+|---|---|---|
+| Pure core/unit | Parsers, policy, redaction, values, migrations, format writers | Every pull request |
+| Adapter contract | Same capability suite against disposable real engines | Touched engine on PR; full matrix nightly/RC |
+| Component/IPC | Renderer states and versioned native boundary | Every pull request |
+| Desktop E2E | Install/launch/connect/browse/query/cancel/export/recovery | Critical smoke on PR; full nightly/RC |
+| Non-functional | Performance, accessibility, privacy traffic, packages, upgrades, supply chain | Nightly and release candidate |
+
+Mocks may test error branches but do not prove an engine capability.
+
+Run `npm run test:browser` to build the renderer and check its results workspace in headless Chromium. Install the matching browser once with `npx --no-install playwright-core install --only-shell chromium`. The tests serve built assets from disk and supply synthetic responses for native commands. They exercise pointer and keyboard targeting, virtual scrolling, malformed replies, shortcut handling inside dialogs and layout at 512 × 350 CSS pixels. Screen reader testing and native WebView zoom checks remain separate.
+
+After `make docs`, run `node --test tests/browser/offline-help.mjs` to open each generated help page in Chromium and follow a local search result. This check serves files from the built site, blocks external requests and reports script errors.
+
+## Canonical workflow fixture
+
+For each supported engine/version, prove:
+
+1. Connect with valid secure settings; classify DNS/TLS/auth/permission failures.
+2. Enumerate permission-visible metadata containing Unicode and quoted identifiers.
+3. Browse a 100,000-row/document dataset without full preload or count.
+4. Preserve decimal, integer, binary, JSON/BSON, and temporal edge values.
+5. Run a valid and invalid native query.
+6. Cancel a deliberately slow operation and prove the connection is safe to reuse or discarded.
+7. Enforce client safe mode and server least privilege.
+8. Export 1,000,000 records with bounded memory and correct cancel/partial-file behavior.
+9. Reconnect/restart without replay.
+
+### Local export checks
+
+Run `cargo test --locked -p db900db-export` for the streaming writer and `cargo test --locked -p db900db-desktop --test app_export --test app_concurrency` for the native SQLite path. The desktop tests use a save-dialog hook and real files in isolated directories. They verify output bytes, row counts, cancellation state, session reuse and every directory entry after an interrupted export. Run separate checks on each supported filesystem and on a volume with constrained space.
+
+The CSV tests compare the exact bytes from the default encoder and the raw encoder with the same input. A native SQLite export checks embedded newlines, quotes, commas, mixed whitespace and byte order marks, plus negative numbers beside text that looks numeric. The test checks the reported row and byte counts against a single logical record. The NDJSON test compares the decoded values with the original query results.
+
+## Security/privacy fixtures
+
+- Credentials and secret variants never enter profile files, logs, errors, history, support bundles, or renderer snapshots.
+- Wrong hostname, invalid/expired/untrusted certificates, and plaintext downgrade fail.
+- HTML/script URLs, malicious object names/comments, deep documents, huge cells, bidi text, and hostile errors do not execute or exhaust resources.
+- The default CSV writer prefixes formula-like text with an apostrophe. Check import behavior separately in each target spreadsheet application.
+- Malformed/oversized IPC and unauthorized capability calls are rejected.
+- Offline launch/SQLite/help/export emits no unexpected DNS/network traffic.
+
+## Release discipline
+
+Critical E2E tests cannot be quarantined at release. Flaky tests have an owner and expiry; retries cannot turn an unknown result into evidence. Record fixture digests, seeds, environment, and artifacts for failures. An independent reviewer reproduces release-critical acceptance from a clean checkout.
+

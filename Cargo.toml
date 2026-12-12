@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/connectors",
+    "crates/export",
+    "crates/sqlite",
+    "crates/secrets",
+    "crates/meta",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.92.0"
+publish = false
+
+[workspace.dependencies]
+db900db-core = { path = "crates/core" }
+db900db-connectors = { path = "crates/connectors" }
+db900db-export = { path = "crates/export" }
+db900db-sqlite = { path = "crates/sqlite" }
+db900db-secrets = { path = "crates/secrets" }
+db900db-meta = { path = "crates/meta" }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
