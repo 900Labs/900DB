@@ -4,6 +4,8 @@
 
 The Activity panel (`view.toggle_activity`; View menu, the command palette, or the "Activity" button in the status bar) shows recent database operations on this machine. It is hidden by default and requires a connected session (otherwise it shows the reason "Connect to a database to see activity."). It is a normal part of the layout: it never covers the status bar or the connection banner, focus moves into it when it opens, and `Escape` does not close it (close it with the same toggle that opened it).
 
+Use `Page Down` and `Page Up` to scroll while the panel has focus. Press `Tab` to reach **Clear…** and `Shift+Tab` to return to the list. Choosing **Clear…** moves focus to **Cancel**. Press `Escape` to keep the entries and return to **Clear…**.
+
 ## What is recorded
 
 Activity records successful reads and reviewed writes that reach the SQLite adapter. Each successful Browse page adds its generated `SELECT`, including pages loaded after filtering, sorting or refreshing. These reads share the same 100 entries as Query, so paging through a large table can push older statements out of history. Each entry includes the statement kind and its outcome (`succeeded` or `failed`).

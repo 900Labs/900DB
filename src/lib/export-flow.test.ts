@@ -136,6 +136,10 @@ function statusOrExportText(root: HTMLElement): string {
   );
 }
 
+function operationAnnouncement(root: HTMLElement): HTMLElement | null {
+  return root.querySelector("[aria-live='polite'][aria-atomic='true']");
+}
+
 afterEach(() => {
   for (const fn of cleanupFns.splice(0)) fn();
   vi.unstubAllGlobals();
@@ -145,6 +149,7 @@ afterEach(() => {
 describe("native-bound export flow (SPRINT-024 H2)", () => {
   it("invokes export_query WITHOUT any path and renders the cancel outcome as non-error", async () => {
     const root = await bootConnected();
+    const announcement = operationAnnouncement(root);
     ipc.exportQuery.mockImplementation(() =>
       Promise.resolve({ status: "cancelled" }),
     );
@@ -160,24 +165,22 @@ describe("native-bound export flow (SPRINT-024 H2)", () => {
       "no filesystem path may cross the boundary",
     ).not.toContain(".csv");
     expect(statusOrExportText(root)).toBe("Export cancelled.");
+    expect(announcement?.textContent).toBe("Export cancelled.");
+    expect(operationAnnouncement(root)).toBe(announcement);
+    expect(root.querySelector(".query-panel [aria-live]")).toBeNull();
     expect(root.querySelector(".error"), "a cancel is not an error").toBeNull();
   });
 
   it("renders the completed summary without a path echo", async () => {
     const root = await bootConnected();
+    const announcement = operationAnnouncement(root);
     // The exact shape the Rust enum emits (serde internally-tagged):
     // {"status":"completed","summary":{...}} — NOT flattened.
-    ipc.exportQuery.mockImplementation(() =>
-      Promise.resolve({
-        status: "completed",
-        summary: {
-          rows_written: 7,
-          bytes_written: 513,
-          format: "Csv",
-          truncated: false,
-        },
-      }),
-    );
+    const completed = {
+      status: "completed",
+      summary: { rows_written: 7, bytes_written: 513, format: "Csv", truncated: false },
+    };
+    ipc.exportQuery.mockResolvedValueOnce(completed);
 
     exportButton(root).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await settle();
@@ -188,6 +191,67 @@ describe("native-bound export flow (SPRINT-024 H2)", () => {
     // "undefined" here and fail.
     expect(text).toBe("Exported 7 rows (513 bytes).");
     expect(text, "the renderer never learns the target path").not.toContain("/");
+    expect(announcement?.textContent).toBe(text);
+
+    let finish!: (outcome: typeof completed) => void;
+    ipc.exportQuery.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    exportButton(root).click();
+    await settle();
+    expect(announcement?.textContent).toBe("");
+    finish(completed);
+    await settle();
+    expect(operationAnnouncement(root)).toBe(announcement);
+    expect(announcement?.textContent).toBe(text);
+  });
+
+  it("does not announce malformed export counts as text", async () => {
+    const root = await bootConnected();
+    ipc.exportQuery.mockResolvedValueOnce({
+      status: "completed",
+      summary: { rows_written: "synthetic private data", bytes_written: 513 },
+    });
+    exportButton(root).click();
+    await settle();
+    expect(operationAnnouncement(root)?.textContent).toBe("Export completed.");
+  });
+
+  it("keeps the replacement session status when a previous export finishes", async () => {
+    const root = await bootConnected();
+    let finish!: () => void;
+    ipc.exportQuery.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { status: "completed", summary: { rows_written: 7, bytes_written: 513 } };
+    });
+    exportButton(root).click();
+    await settle();
+
+    ipc.closeSession.mockResolvedValueOnce(undefined);
+    const buttons = () => Array.from(root.querySelectorAll<HTMLButtonElement>("button"));
+    buttons().find((button) => button.textContent === "Disconnect")!.click();
+    await settle();
+    expect(operationAnnouncement(root)).toBeNull();
+
+    ipc.connectSqlite.mockResolvedValueOnce({
+      status: "connected",
+      session: { ...SYNTHETIC_SESSION, session_id: "replacement-session" },
+    });
+    buttons().find((button) => button.textContent?.includes("Open SQLite Database"))!.click();
+    await settle();
+    ipc.exportQuery.mockResolvedValueOnce({ status: "cancelled" });
+    exportButton(root).click();
+    await settle();
+    expect(operationAnnouncement(root)?.textContent).toBe("Export cancelled.");
+
+    finish();
+    await settle();
+    expect(operationAnnouncement(root)?.textContent).toBe("Export cancelled.");
+    expect(statusOrExportText(root)).toBe("Export cancelled.");
   });
 
   it("surfaces a native refusal as an honest error", async () => {
@@ -201,8 +265,9 @@ describe("native-bound export flow (SPRINT-024 H2)", () => {
     exportButton(root).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await settle();
 
-    const error = root.querySelector(".error")?.textContent ?? "";
+    const error = root.querySelector(".query-panel [role='alert']")?.textContent ?? "";
     expect(error).toContain("export refused");
+    expect(operationAnnouncement(root)?.textContent).toBe("");
   });
 });
 

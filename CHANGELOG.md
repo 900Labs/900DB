@@ -29,6 +29,9 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- Keyboard focus recovers after opening or disconnecting a database. The Query tab reports completed reads and export outcomes to assistive technology.
+- Activity can scroll from the keyboard without hiding the workspace on small screens. At narrow widths the database navigator moves above the workspace.
+
 - Menus and the schema tree use reactive element references to keep keyboard focus working without development console warnings.
 - Grid copy and inspection follow the clicked cell in the visible tab. Browse resets the grid on each page. Invalid rows and binary cells show **Unavailable**, and a changed column order stops the query preview.
 - Menus and dialogs keep keyboard focus on the active controls. The opening screen supports the skip link and F6. The SQL editor has an accessible name.

@@ -394,7 +394,8 @@
   th,
   td {
     padding: 0 0.6rem;
-    line-height: 1.2;
+    /* Keep doubled text and the border inside the virtual 32px row. */
+    line-height: 1.1;
     text-align: left;
     border-bottom: 1px solid #1f2937;
     border-right: 1px solid #1f2937;

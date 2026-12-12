@@ -29,6 +29,7 @@
     onOperationChange,
     onDraftChange,
     onDraftUsed,
+    onOperationStatus,
     onStatementExecuted,
     onResultChange,
     onCellFocusChange,
@@ -48,6 +49,7 @@
     onOperationChange?: (active: boolean) => void;
     onDraftChange?: (text: string) => void;
     onDraftUsed?: () => void;
+    onOperationStatus?: (sessionId: string, text: string) => void;
     onStatementExecuted?: () => void;
     onResultChange?: (hasResult: boolean) => void;
     onCellFocusChange?: (active: boolean) => void;
@@ -82,6 +84,11 @@
   let exportFormat = $state("Csv");
   let exportMsg = $state<string | null>(null);
   let mutationMsg = $state<string | null>(null);
+
+  function clearOperationStatus(): void {
+    exportMsg = null;
+    onOperationStatus?.(sessionId, "");
+  }
 
   // SPRINT-023c review-first flow: Run ALWAYS asks the native classifier
   // first (`reviewStatement` — local, bounded, nothing executes). Read-class
@@ -322,7 +329,7 @@
     closeReviewDialog();
     setLoading(true);
     error = null;
-    exportMsg = null;
+    clearOperationStatus();
     mutationMsg = null;
     try {
       const outcome = await executeMutation(dialog.sessionId, dialog.sql, dialog.sql, typed, reviewId);
@@ -377,7 +384,7 @@
     const text = sql;
     onDraftUsed?.();
     error = null;
-    exportMsg = null;
+    clearOperationStatus();
     mutationMsg = null;
     setLoading(true);
     let startedRead = false;
@@ -387,7 +394,7 @@
       if (!current()) return;
       if (review.class === "read_only") {
         startedRead = true;
-        await pullPreview(
+        const preview = await pullPreview(
           () => startQuery(sid, text),
           (token) => nextBatch(sid, token),
           (partial) => {
@@ -399,6 +406,15 @@
           },
           current,
         );
+        // Limited previews already have their own status. Announce a full
+        // result only after the current read has finished receiving batches.
+        if (current() && !preview.truncated) {
+          const count = preview.rows.length;
+          onOperationStatus?.(
+            sid,
+            `Query complete. ${count} ${count === 1 ? "row" : "rows"} returned.`,
+          );
+        }
       } else if (
         (review.class === "data_write" || review.class === "schema_change") &&
         !review.multi_statement
@@ -445,7 +461,7 @@
     const sid = sessionId;
     if (!isCurrent(sid) || sessionClosing || loading || reviewDialog !== null) return;
     error = null;
-    exportMsg = null;
+    clearOperationStatus();
     setLoading(true);
     try {
       // The native side opens the OS save dialog itself and natively
@@ -455,10 +471,16 @@
       if (!isCurrent(sid)) return;
       if (outcome.status === "cancelled") {
         exportMsg = "Export cancelled.";
-        return;
+      } else {
+        onDraftUsed?.();
+        const { rows_written: count, bytes_written: bytes } = outcome.summary;
+        const hasCounts =
+          Number.isSafeInteger(count) && count >= 0 && Number.isSafeInteger(bytes) && bytes >= 0;
+        exportMsg = hasCounts
+          ? `Exported ${count} ${count === 1 ? "row" : "rows"} (${bytes} ${bytes === 1 ? "byte" : "bytes"}).`
+          : "Export completed.";
       }
-      onDraftUsed?.();
-      exportMsg = `Exported ${outcome.summary.rows_written} rows (${outcome.summary.bytes_written} bytes).`;
+      onOperationStatus?.(sid, exportMsg);
     } catch (e) {
       if (isCurrent(sid)) error = toMessage(e);
     } finally {
@@ -487,7 +509,7 @@
     resultColumns = [];
     truncated = false;
     error = null;
-    exportMsg = null;
+    clearOperationStatus();
     mutationMsg = null;
   }
 
@@ -762,6 +784,8 @@
   }
   .export-group {
     display: flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     align-items: center;
     gap: 0.4rem;
     margin-left: auto;

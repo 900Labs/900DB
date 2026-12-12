@@ -36,6 +36,14 @@ In a connected workspace, pressing F6 from navigation moves focus to **Disconnec
 
 `F1` is inert when the help package is not embedded (Help menu → **Open local help**).
 
+## Opening a database and reading results
+
+When you open a database from the start screen, focus moves to the workspace. Press `F6` to cycle to the menu bar, then again to reach the database objects. Cancelling the file picker returns you to the control you used. After **Disconnect**, you can open another file from the keyboard.
+
+A live region reports the row count once the full query result arrives, even if you have switched to Browse. A limited preview has its own message. Export completion and cancellation use the same live region as the row count. The summaries omit SQL, cell values and file paths.
+
+To scroll through recent operations with the keyboard, open [Activity](activity-history.md) and press `Page Down` or `Page Up`.
+
 ## Context menu keyboard semantics
 
 The context menu (development builds) follows the WAI-ARIA menu pattern:

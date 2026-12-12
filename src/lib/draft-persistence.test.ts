@@ -232,7 +232,7 @@ describe("draft restore on startup (CMD-010: visibly unexecuted)", () => {
     expect(root.textContent).toContain(RESTORED_NOTICE);
 
     await clickButton(root, "Export query SQL");
-    expect(root.textContent).toContain("Exported 1 rows (20 bytes).");
+    expect(root.textContent).toContain("Exported 1 row (20 bytes).");
     expect(root.textContent).not.toContain(RESTORED_NOTICE);
     await clickButton(root, "Disconnect");
     await clickButton(root, "Open SQLite Database");

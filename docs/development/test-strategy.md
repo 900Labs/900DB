@@ -14,7 +14,11 @@
 
 Mocks may test error branches but do not prove an engine capability.
 
-Run `npm run test:browser` to build the renderer and check its results workspace in headless Chromium. Install the matching browser once with `npx --no-install playwright-core install --only-shell chromium`. The tests serve built assets from disk and supply synthetic responses for native commands. They exercise pointer and keyboard targeting, virtual scrolling, malformed replies, shortcut handling inside dialogs and layout at 512 × 350 CSS pixels. Screen reader testing and native WebView zoom checks remain separate.
+Run `npm run test:browser` to build the renderer and check its results workspace in headless Chromium. Install the matching browser once with `npx --no-install playwright-core install --only-shell chromium`. The tests serve built assets from disk and supply synthetic responses for native commands. They exercise pointer and keyboard targeting, virtual scrolling, malformed replies and shortcut handling inside dialogs.
+
+The browser suite runs axe-core locally on the opening screen, Query editor and results, command palette, Settings, grid context menu, value inspector, Browse, populated Activity panel and statement review. Any reported violation fails the test. Incomplete checks still need human review.
+
+With Activity open, tests exercise forced colors and reduced motion at 512 × 350 and 256 × 175 CSS pixels and at 1024 × 700 with doubled root text. They check tab visibility, pointer target sizes and keyboard access to the last result cell. Test screen readers and native WebView zoom separately on each target platform.
 
 After `make docs`, run `node --test tests/browser/offline-help.mjs` to open each generated help page in Chromium and follow a local search result. This check serves files from the built site, blocks external requests and reports script errors.
 

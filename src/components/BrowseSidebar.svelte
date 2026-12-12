@@ -378,7 +378,9 @@
               tabindex="-1"
               onclick={() => toggle(obj.name)}
             >
-              {expanded.has(obj.name) ? "▾" : "▸"}
+              <svg width="0.8em" height="0.8em" viewBox="0 0 12 12" aria-hidden="true">
+                <path fill="currentColor" d={expanded.has(obj.name) ? "M1 3h10L6 10Z" : "M3 1v10l7-5Z"} />
+              </svg>
             </button>
             <button type="button" class="name" tabindex="-1" onclick={() => choose(obj)}>
               <span class="kind">{obj.kind}</span>
@@ -434,6 +436,11 @@
     color: #e2e8f0;
     box-sizing: border-box;
   }
+  @media (max-width: 19rem) {
+    .sidebar {
+      width: 100%;
+    }
+  }
   .title {
     font-size: 0.8rem;
     text-transform: uppercase;
@@ -465,7 +472,14 @@
   .row.selected {
     background: #1e293b;
   }
+  .objects > li:focus-visible > .row,
+  .columns li:focus-visible {
+    outline: 2px solid #60a5fa;
+    outline-offset: -2px;
+  }
   .expand {
+    min-width: 24px;
+    min-height: 24px;
     background: none;
     border: none;
     color: #94a3b8;

@@ -438,7 +438,7 @@ describe("context menu App wiring", () => {
     expect(clipboard.copyText).toHaveBeenCalledTimes(1);
     expect(clipboard.copyText).toHaveBeenCalledWith("synthetic_events");
     expectZeroInvokes();
-    expect(document.querySelector("[role='status']")?.textContent).toBe("Copied.");
+    expect(document.querySelector(".statusbar [role='status']")?.textContent).toBe("Copied.");
   });
 
   it("both-fail copy surfaces the honest failure status", async () => {
@@ -455,7 +455,7 @@ describe("context menu App wiring", () => {
     await settle();
 
     expect(clipboard.copyText).toHaveBeenCalledTimes(1);
-    expect(document.querySelector("[role='status']")?.textContent).toBe("Copy failed.");
+    expect(document.querySelector(".statusbar [role='status']")?.textContent).toBe("Copy failed.");
     expectZeroInvokes();
   });
 
@@ -914,7 +914,7 @@ describe("view.context_menu dispatch (SPRINT-027)", () => {
     click(entry);
     await flush();
     expect(contextMenu()).toBeNull();
-    expect(document.querySelector("[role='status']")).toBeNull();
+    expect(document.querySelector(".statusbar [role='status']")).toBeNull();
     expect(document.querySelector("[role='alert']")).toBeNull();
     expectZeroInvokes();
   });
@@ -948,7 +948,7 @@ describe("view.context_menu dispatch (SPRINT-027)", () => {
     click(entry);
     await flush();
     expect(contextMenu()).toBeNull();
-    expect(document.querySelector("[role='status']")).toBeNull();
+    expect(document.querySelector(".statusbar [role='status']")).toBeNull();
     expect(document.querySelector("[role='alert']")).toBeNull();
     expectZeroInvokes();
   });
@@ -979,7 +979,7 @@ describe("view.context_menu dispatch (SPRINT-027)", () => {
     await flush();
 
     expect(contextMenu(), "no menu can open without a real target").toBeNull();
-    expect(document.querySelector("[role='status']")).toBeNull();
+    expect(document.querySelector(".statusbar [role='status']")).toBeNull();
     expect(document.querySelector("[role='alert']")).toBeNull();
   });
 });

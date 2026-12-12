@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { after, before, test } from "node:test";
+import axe from "axe-core";
 import { chromium } from "playwright-core";
 
 let browser;
@@ -447,13 +448,18 @@ test("restored-draft notice follows editing and export outcomes", async (t) => {
   await notice.waitFor();
   assert.equal(await page.evaluate(() => window.starts), 0);
   await button.click();
-  await page.getByText("Export cancelled.", { exact: true }).waitFor();
+  const expectExport = async (message) => {
+    const visible = page.getByRole("tabpanel", { name: "Query" });
+    await visible.getByText(message, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("status").filter({ hasText: message }).count(), 1);
+  };
+  await expectExport("Export cancelled.");
   assert.ok(await notice.isVisible());
   await page.evaluate(() => {
     window.exportStatus = "completed";
   });
   await button.click();
-  await page.getByText("Exported 1 rows (13 bytes).", { exact: true }).waitFor();
+  await expectExport("Exported 1 row (13 bytes).");
   await notice.waitFor({ state: "hidden" });
   await page.reload();
   await page.keyboard.press("Control+o");
@@ -791,4 +797,214 @@ test("Run from Browse cannot borrow an old Query cell during a delayed read", as
   await query.getByText("3,1", { exact: true }).click();
   await (await menu(page, "Data")).getByText("Copy raw value").click();
   assert.equal(await page.evaluate(() => window.copied), "3,1");
+});
+
+async function populateActivity(page) {
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "list_history") {
+        return Array.from({ length: 20 }, (_, i) => ({
+          sql: "SELECT " + i,
+          kind: "read",
+          outcome: "succeeded",
+          executed_at: 1,
+        }));
+      }
+      return base(command, args);
+    };
+  });
+  const toggle = page.getByRole("button", { name: "Activity", exact: true });
+  await toggle.press("Enter");
+  const history = page.getByRole("region", { name: "Activity" });
+  await history.getByRole("listitem").last().waitFor();
+  return history;
+}
+
+test("axe checks the SQLite workflow including overlays and populated history", async (t) => {
+  const page = await connectedPage(t, false);
+  // Only the test page receives axe. Never send SQL, values or DOM snippets to the test log.
+  await page.addScriptTag({ content: axe.source });
+  const scan = async (screen) => {
+    await settle(page);
+    const violations = await page.evaluate(async () => {
+      const result = await window.axe.run(document, { resultTypes: ["violations"] });
+      return result.violations.map(({ id, impact, nodes }) => [id, impact, nodes.length]);
+    });
+    assert.deepEqual(violations, [], screen);
+  };
+  await scan("Open SQLite");
+  await page.keyboard.press("Control+o");
+  await page.locator("textarea.sql").waitFor();
+  await scan("Query editor");
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("combobox", { name: /Search commands/ });
+  await search.waitFor();
+  await scan("Command palette");
+  await search.fill("Settings");
+  await search.press("Enter");
+  await page.getByRole("dialog", { name: "Settings" }).waitFor();
+  await scan("Settings");
+  await page.keyboard.press("Escape");
+
+  const grid = await openGrid(page, "Query");
+  await scan("Query results");
+  await grid.getByRole("gridcell").first().press("Shift+F10");
+  const inspect = page.getByRole("menuitem", { name: "Inspect value" });
+  await inspect.waitFor();
+  await scan("Grid context menu");
+  await inspect.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await scan("Inspect value");
+  await page.keyboard.press("Escape");
+  await openGrid(page, "Browse");
+  await scan("Browse");
+  await populateActivity(page);
+  await scan("Activity");
+  await page.locator(".activity-toggle").press("Enter");
+
+  await page.getByRole("tab", { name: "Query", exact: true }).press("Enter");
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "review_statement") return base(command, args);
+      return {
+        class: "data_write",
+        primary_verb: "UPDATE",
+        multi_statement: false,
+        destructive: false,
+        review_id: "fixture",
+      };
+    };
+  });
+  const editor = page.locator("textarea.sql");
+  await editor.fill("UPDATE items SET label = 'example'");
+  await editor.press("Control+Enter");
+  await page.getByRole("dialog").waitFor();
+  await scan("Statement review");
+  await page.keyboard.press("Escape");
+});
+
+test("Activity scrolls by keyboard and its inline confirmation restores focus", async (t) => {
+  const page = await connectedPage(t);
+  const history = await populateActivity(page);
+  const focused = (locator) => locator.evaluate((el) => document.activeElement === el);
+  assert.ok(await focused(history));
+  assert.equal(await history.evaluate((el) => el.tabIndex), 0);
+  await page.keyboard.press("PageDown");
+  await page.waitForFunction(() => document.querySelector(".activity-panel").scrollTop > 0);
+  await page.keyboard.press("Tab");
+  const clear = history.getByRole("button", { name: "Clear…" });
+  assert.ok(await focused(clear));
+  await page.keyboard.press("Enter");
+  await settle(page);
+  assert.ok(await focused(history.getByRole("button", { name: "Cancel" })));
+  await page.keyboard.press("Escape");
+  await settle(page);
+  assert.ok(await focused(clear));
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await focused(history));
+});
+
+for (const [width, height, textSize] of [
+  [512, 350, 100],
+  [1024, 700, 200],
+  [256, 175, 100],
+]) {
+  test(`Populated Activity leaves Query usable at ${width}×${height}, ${textSize}% text`, async (t) => {
+    const page = await connectedPage(t);
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = size + "%";
+    }, textSize);
+    const grid = await openGrid(page, "Query");
+    const history = await populateActivity(page);
+    await settle(page);
+    const pane = page.getByRole("tabpanel", { name: "Query" });
+    assert.ok((await pane.boundingBox()).height >= 64, "room for the header and a result");
+    assert.ok((await history.locator(".sql").first().boundingBox()).width > 0);
+    for (const control of [".mode-toggle", ".activity-toggle", ".expand"]) {
+      const button = page.locator(control).first();
+      // The narrowest view stacks the navigator above the workspace.
+      await button.scrollIntoViewIfNeeded();
+      const box = await button.boundingBox();
+      assert.ok(box.width >= 24 && box.height >= 24 && box.y >= 0 && box.y + box.height <= height, control);
+    }
+    assert.ok(await page.getByRole("tablist").evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await grid.getByRole("columnheader").first().press("ArrowDown");
+    await page.keyboard.press("Control+End");
+    await settle(page);
+    const cell = page.locator('[role="gridcell"]:focus');
+    assert.equal(await cell.textContent(), "239,89");
+    assert.ok(await cell.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.height === 32 && getComputedStyle(el).outlineStyle !== "none" &&
+        document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === el;
+    }), "the last focused cell is visible at the virtual row height");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  });
+}
+
+for (const surface of ["Command palette", "Settings"]) {
+  test("a cancelled picker restores Open after closing " + surface, async (t) => {
+    const page = await connectedPage(t, false);
+    await page.evaluate(() => {
+      const base = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = (command, args) => {
+        if (command !== "connect_sqlite") return base(command, args);
+        return new Promise((resolve) => {
+          window.cancelPicker = () => resolve({ status: "cancelled" });
+        });
+      };
+    });
+    const open = page.getByRole("button", { name: "Open SQLite Database" });
+    await open.press("Enter");
+    await page.waitForFunction(() => typeof window.cancelPicker === "function");
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("combobox", { name: /Search commands/ });
+    await search.waitFor();
+    if (surface === "Settings") {
+      await search.fill("Settings");
+      await search.press("Enter");
+    }
+    const active = surface === "Settings" ? page.getByRole("dialog", { name: surface }) : search;
+    await active.waitFor();
+    await page.evaluate(() => window.cancelPicker());
+    await settle(page);
+    assert.ok(await active.evaluate((el) => el === document.activeElement));
+    await page.keyboard.press("Escape");
+    await active.waitFor({ state: "hidden" });
+    await settle(page);
+    assert.ok(await open.evaluate((el) => el === document.activeElement));
+  });
+}
+
+test("a background Query announces its final row count without leaving Browse", async (t) => {
+  const page = await connectedPage(t);
+  await openGrid(page, "Browse");
+  await page.getByRole("tab", { name: "Query", exact: true }).press("Enter");
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "next_batch" && args.token === "100") {
+        await new Promise((resolve) => {
+          window.finishBatch = resolve;
+        });
+      }
+      return base(command, args);
+    };
+  });
+  await page.locator("textarea.sql").press("Control+Enter");
+  await page.waitForFunction(() => typeof window.finishBatch === "function");
+  const browse = page.getByRole("tab", { name: "Browse", exact: true });
+  await browse.press("Enter");
+  await page.evaluate(() => window.finishBatch());
+  await settle(page);
+  // Role queries exclude live regions hidden by inactive tab panels.
+  const completion = page.getByRole("status").filter({ hasText: "Query complete." });
+  assert.equal(await completion.count(), 1);
+  assert.equal(await completion.textContent(), "Query complete. 240 rows returned.");
+  assert.equal(await browse.getAttribute("aria-selected"), "true");
+  assert.ok(await browse.evaluate((el) => el === document.activeElement));
 });

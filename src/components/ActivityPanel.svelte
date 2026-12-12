@@ -32,6 +32,8 @@
   let listFailed = $state(false);
   let confirmClear = $state(false);
   let panelEl = $state<HTMLElement | null>(null);
+  let clearButton = $state<HTMLButtonElement>();
+  let cancelButton = $state<HTMLButtonElement>();
   let wasOpen = false;
 
   // Native kind/outcome tags are short fixed labels; map them to their
@@ -86,23 +88,25 @@
 
   function requestClear(): void {
     confirmClear = true;
+    queueMicrotask(() => cancelButton?.focus());
   }
 
-  function cancelClear(): void {
+  function dismissClear(): void {
     confirmClear = false;
+    queueMicrotask(() => clearButton?.focus());
   }
 
   // The confirmed clear dispatches the REGISTRY command — the App performs
   // the IPC and bumps `historyVersion`, which refreshes this list.
   function confirmClearAction(): void {
-    confirmClear = false;
+    dismissClear();
     onCommand?.("activity.clear_history");
   }
 
   function onPanelKeydown(event: KeyboardEvent): void {
     if (confirmClear && event.key === "Escape") {
       event.preventDefault();
-      cancelClear();
+      dismissClear();
     }
   }
 </script>
@@ -111,11 +115,12 @@
   <!-- The panel is a labelled landmark region that hosts ONE keyboard rule:
        Escape cancels an open inline confirm (it never closes the non-modal
        panel). The listener on the non-interactive section is deliberate. -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <!-- The region itself scrolls so it needs a tab stop even after focus leaves it. -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <section
     class="activity-panel"
     aria-label="Activity"
-    tabindex="-1"
+    tabindex="0"
     bind:this={panelEl}
     onkeydown={onPanelKeydown}
   >
@@ -123,14 +128,19 @@
       <h3>Activity</h3>
       {#if confirmClear}
         <span class="confirm">
-          <span class="confirm-text">Clear all activity?</span>
-          <button type="button" class="danger" onclick={confirmClearAction}>
+          <span class="confirm-text" id="activity-confirm">Clear all activity?</span>
+          <button type="button" class="danger" aria-describedby="activity-confirm" onclick={confirmClearAction}>
             Clear
           </button>
-          <button type="button" onclick={cancelClear}>Cancel</button>
+          <button
+            type="button"
+            bind:this={cancelButton}
+            aria-describedby="activity-confirm"
+            onclick={dismissClear}
+          >Cancel</button>
         </span>
       {:else if connected}
-        <button type="button" class="clear" onclick={requestClear}>
+        <button type="button" class="clear" bind:this={clearButton} onclick={requestClear}>
           Clear…
         </button>
       {/if}
@@ -161,21 +171,24 @@
 <style>
   .activity-panel {
     flex: 0 0 auto;
-    max-height: 14rem;
-    display: flex;
-    flex-direction: column;
-    margin: 0 1.5rem 1.5rem;
+    /* Leave room for the editor and results even with a full history. */
+    max-height: min(14rem, 34%);
+    box-sizing: border-box;
+    margin: 0 var(--workspace-padding) var(--workspace-padding);
     border: 1px solid #1f2937;
     border-radius: 0.4rem;
     background: #0f172a;
     color: #e2e8f0;
     font-family: system-ui, sans-serif;
     font-size: 0.85rem;
-    overflow: hidden;
+    overflow: auto;
   }
   .activity-panel:focus-visible {
     outline: 2px solid #60a5fa;
     outline-offset: -2px;
+  }
+  .panel-header, .confirm, .activity-row {
+    flex-wrap: wrap;
   }
   .panel-header {
     display: flex;
@@ -227,7 +240,6 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    overflow-y: auto;
   }
   .activity-row {
     display: flex;
@@ -242,7 +254,7 @@
   /* Visually truncated statement text; the full text stays in the DOM (and
      in the title attribute) so assistive technology and hover reach it. */
   .sql {
-    flex: 1 1 auto;
+    flex: 1 1 6rem;
     min-width: 0;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: nowrap;

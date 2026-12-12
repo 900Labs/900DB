@@ -1,6 +1,6 @@
 <script lang="ts">
   import { modalSurface, cycleDialog } from "./lib/modal";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { RENDERER_BOUNDARY_VERSION } from "./app/boundary";
   import ConnectScreen from "./components/ConnectScreen.svelte";
   import BrowseSidebar from "./components/BrowseSidebar.svelte";
@@ -24,7 +24,7 @@
   import type { DbValue } from "./lib/dbvalue";
   import { copyDisplayText, copyRawText, copyTypedText } from "./lib/copy-forms";
   import type { CopyOutcome } from "./lib/copy-forms";
-  import { cycleFocus } from "./lib/focus-regions";
+  import { cycleFocus, focusFirstIn } from "./lib/focus-regions";
   import { PALETTE_COMMANDS, availability, paletteSurfaceCommands } from "./lib/menu-model";
   import type { PaletteCommand } from "./lib/menu-model";
   import { copyText } from "./lib/copy";
@@ -106,6 +106,7 @@
   let lastFocusedCell: HTMLElement | null = null;
   let contextMenu = $state<ActiveContextMenu | null>(null);
   let statusMessage = $state<string | null>(null);
+  let queryAnnouncement = $state("");
   let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Persistence UI (SPRINT-026b). `draft` holds the restored startup draft
@@ -200,6 +201,35 @@
     return session?.session_id === id;
   }
 
+  // Disabling a session button or removing the workspace can leave focus
+  // on the document. Defer the fallback through any chain of dialogs, then
+  // let the last dialog restore its own invoker first.
+  let pendingFocus = $state.raw<{ invoker: Element | null } | null>(null);
+  $effect(() => {
+    const request = pendingFocus;
+    if (!request || overlayOpen || menuBar?.isOpen() || queryPanel?.isReviewDialogOpen()) return;
+    let cancelled = false;
+    void tick().then(() => {
+      if (cancelled || pendingFocus !== request) return;
+      pendingFocus = null;
+      if (document.activeElement !== document.body) return;
+      const { invoker } = request;
+      if (invoker instanceof HTMLElement && invoker.isConnected && invoker !== document.body &&
+          !invoker.matches(":disabled") && !invoker.closest("[hidden], [inert]")) {
+        invoker.focus();
+        if (document.activeElement === invoker) return;
+      }
+      const main = document.getElementById("main-content");
+      if (session === null) focusFirstIn(main);
+      else main?.focus();
+    });
+    return () => { cancelled = true; };
+  });
+
+  function announceQueryStatus(id: string, text: string): void {
+    if (isCurrentSession(id) && !disconnecting) queryAnnouncement = text;
+  }
+
   function setSession(next: SessionInfo | null): void {
     queryPanel?.flushPendingDraft();
     session = next;
@@ -221,8 +251,10 @@
     discardSavedFocus = null;
     inspectorTarget = null;
     statusMessage = null;
+    queryAnnouncement = "";
     if (statusTimer !== null) clearTimeout(statusTimer);
     statusTimer = null;
+    pendingFocus = { invoker: null };
   }
 
   // Serialize file opens and closes. Closing one native session must never
@@ -230,7 +262,9 @@
   async function disconnect(): Promise<void> {
     if (session === null || connecting || disconnecting) return;
     const sid = session.session_id;
+    const invoker = document.activeElement;
     disconnecting = true;
+    queryAnnouncement = "";
     queryPanel?.invalidatePreview();
     try {
       await closeSession(sid);
@@ -243,6 +277,7 @@
       }
     } finally {
       disconnecting = false;
+      if (isCurrentSession(sid)) pendingFocus = { invoker };
     }
   }
 
@@ -268,6 +303,7 @@
 
   async function reopenConnection(): Promise<void> {
     if (connecting || disconnecting) return;
+    const invoker = document.activeElement;
     connecting = true;
     connectError = null;
     const previousId = session?.session_id;
@@ -286,6 +322,7 @@
       connectError = toMessage(e);
     } finally {
       connecting = false;
+      if (session?.session_id === previousId) pendingFocus = { invoker };
     }
   }
 
@@ -943,6 +980,9 @@
 </a>
 
 <header class="banner" data-region="banner">
+  {#if session !== null}
+    <h1 id="workspace-title">900DB SQLite workspace</h1>
+  {/if}
   <MenuBar
     bind:this={menuBar}
     blocked={overlayOpen || queryPanel?.isReviewDialogOpen() === true}
@@ -962,17 +1002,6 @@
     onSelectObject={onSelectObject}
     onSelectHelpTopic={onSelectHelpTopic}
     onClose={() => (paletteOpen = false)}
-  />
-{/if}
-
-{#if contextMenu !== null}
-  <ContextMenu
-    items={contextMenuItems}
-    label={contextMenu.label}
-    anchor={contextMenu.anchor}
-    position={contextMenu.position}
-    onCommand={onContextMenuCommand}
-    onClose={() => (contextMenu = null)}
   />
 {/if}
 
@@ -1045,9 +1074,14 @@
       <main
         id="main-content"
         class="main"
+        aria-labelledby="workspace-title"
         tabindex="-1"
         data-region="main"
       >
+        <!-- Keep the status mounted when either tab panel is hidden. -->
+        <span class="query-announcement" role="status" aria-live="polite" aria-atomic="true"
+          >{queryAnnouncement}</span
+        >
         <section class="panel">
           <header class="topbar">
             <div class="meta">
@@ -1111,6 +1145,7 @@
                   onOperationChange={(active) => (queryActive = active)}
                   {onDraftChange}
                   {onDraftUsed}
+                  onOperationStatus={announceQueryStatus}
                   onStatementExecuted={onStatementExecuted}
                   onResultChange={(hasResult) => (queryResultPresent = hasResult)}
                   onCellFocusChange={(active) => (queryCellActive = active)}
@@ -1142,6 +1177,16 @@
             onCommand={onCommand}
           />
         </section>
+        {#if contextMenu !== null}
+          <ContextMenu
+            items={contextMenuItems}
+            label={contextMenu.label}
+            anchor={contextMenu.anchor}
+            position={contextMenu.position}
+            onCommand={onContextMenuCommand}
+            onClose={() => (contextMenu = null)}
+          />
+        {/if}
       </main>
     </div>
   {/key}
@@ -1178,6 +1223,19 @@
     margin: 0;
     height: 100vh;
   }
+  :global(#app) {
+    display: flex;
+    flex-direction: column;
+  }
+  #workspace-title, .query-announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .skip-link {
     position: absolute;
     left: -9999px;
@@ -1200,7 +1258,9 @@
   }
   .workspace {
     display: flex;
-    height: calc(100vh - 4.6rem);
+    --workspace-padding: min(1.5rem, 3vh);
+    flex: 1 0 16rem;
+    min-height: 0;
     color: #e2e8f0;
     font-family: system-ui, sans-serif;
     overflow: hidden;
@@ -1279,7 +1339,7 @@
     cursor: default;
   }
   .content {
-    padding: 1.5rem;
+    padding: var(--workspace-padding);
     overflow: hidden;
     flex: 1;
     min-height: 0;
@@ -1301,18 +1361,26 @@
     z-index: 20;
     display: flex;
     gap: 0.75rem;
-    align-items: baseline;
-    padding: 0.45rem 1rem;
+    align-items: center;
+    flex: none;
+    flex-wrap: wrap;
+    padding: 0 1rem;
     border-top: 1px solid #1f2937;
     background: #0f172a;
     color: #e2e8f0;
     font-family: system-ui, sans-serif;
     font-size: 0.75rem;
-    height: 2rem;
+    min-height: 2rem;
     box-sizing: border-box;
   }
   @media (max-width: 44rem) {
-    .content, .topbar, .statusbar {
+    .workspace {
+      --workspace-padding: 0.4rem;
+    }
+    .statusbar {
+      padding: 0 0.4rem;
+    }
+    .topbar {
       padding: 0.4rem;
     }
     .meta, .statusbar {
@@ -1325,7 +1393,21 @@
       display: none;
     }
   }
+  /* Stack the navigator when even the two tab labels no longer fit beside it. */
+  @media (max-width: 19rem) {
+    .workspace {
+      flex-direction: column;
+      flex-basis: 24rem;
+    }
+    .nav {
+      flex-basis: 6rem;
+    }
+    .main {
+      min-height: 0;
+    }
+  }
   .statusbar .badge {
+    min-height: 24px;
     color: #94a3b8;
   }
   .statusbar .mode-toggle {
@@ -1450,6 +1532,10 @@
   @media (forced-colors: active) {
     .skip-link:focus {
       border: 1px solid ButtonText;
+    }
+    .tablist button[aria-selected="true"],
+    .statusbar .badge[aria-pressed="true"] {
+      text-decoration: underline;
     }
     .topbar button,
     .statusbar .mode-toggle,

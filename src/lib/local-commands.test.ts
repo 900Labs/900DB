@@ -233,6 +233,10 @@ function statusText(): string | null {
   return document.querySelector<HTMLElement>(".statusbar [role='status']")?.textContent ?? null;
 }
 
+function queryAnnouncement(): HTMLElement | null {
+  return document.querySelector("[aria-live='polite'][aria-atomic='true']");
+}
+
 function rightClickCell(index: number): void {
   const cell = gridCells()[index];
   expect(cell, "target cell must render").toBeTruthy();
@@ -259,6 +263,80 @@ afterEach(() => {
 });
 
 describe("query workspace commands", () => {
+  it("announces the final query result while Browse has focus", async () => {
+    await connect();
+    const announcement = queryAnnouncement();
+    expect(announcement?.textContent).toBe("");
+    ipc.browsePage.mockResolvedValueOnce({
+      object_name: "synthetic_events",
+      columns: ["id"],
+      rows: QUERY_ROWS.slice(0, 1),
+      page: 0,
+      page_size: 100,
+      truncated: false,
+      paging: "unstable",
+      total_known: false,
+    });
+    key(document.querySelector<HTMLElement>("[role='treeitem']")!, "Enter");
+    await settle();
+    const browseTab = document.querySelector<HTMLButtonElement>("#browse-tab")!;
+    expect(browseTab.getAttribute("aria-selected")).toBe("true");
+    const browseCell = document.querySelector<HTMLTableCellElement>(".browse-panel td[role='gridcell']")!;
+    expect(browseCell).toBeTruthy();
+    click(document.querySelector<HTMLElement>("#query-tab")!);
+
+    ipc.startQuery.mockResolvedValueOnce({
+      columns: ["id"],
+      rows: QUERY_ROWS.slice(0, 1),
+      truncated: true,
+      next_token: "more",
+    });
+    let finish!: () => void;
+    ipc.nextBatch.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { columns: ["id"], rows: QUERY_ROWS.slice(1), truncated: false, next_token: null };
+    });
+    await runQuery();
+    expect(document.querySelectorAll(".query-panel td[role='gridcell']")).toHaveLength(1);
+    expect(announcement?.textContent).toBe("");
+
+    click(browseTab);
+    await settle();
+    browseCell.focus();
+    expect(document.querySelector("[aria-labelledby='query-tab'][hidden]")).not.toBeNull();
+    finish();
+    await settle();
+    expect(queryAnnouncement()).toBe(announcement);
+    expect(announcement?.textContent).toBe("Query complete. 2 rows returned.");
+    expect(announcement?.closest("[hidden], [aria-hidden='true'], [inert]")).toBeNull();
+    expect(announcement?.closest("main")).not.toBeNull();
+    expect(announcement?.getAttribute("role")).toBe("status");
+    expect(document.activeElement).toBe(browseCell);
+  });
+
+  it("announces a successful empty result", async () => {
+    await connect();
+    await runQuery([]);
+    expect(queryAnnouncement()?.textContent).toBe("Query complete. 0 rows returned.");
+  });
+
+  it("keeps the existing limit status for a truncated preview", async () => {
+    await connect();
+    ipc.startQuery.mockResolvedValueOnce({
+      columns: ["id"],
+      rows: QUERY_ROWS,
+      truncated: true,
+      next_token: null,
+    });
+    await runQuery();
+    expect(document.querySelector(".results [role='status']")?.textContent).toContain(
+      "Showing the first 2 rows. More rows exist.",
+    );
+    expect(queryAnnouncement()?.textContent).toBe("");
+  });
+
   it("discards a late cancel error after Clear result", async () => {
     await connect();
     let finish!: () => void;
@@ -315,6 +393,7 @@ describe("query workspace commands", () => {
       "Could not read",
     );
     expect(document.querySelector(".results")?.textContent).toContain("incomplete");
+    expect(queryAnnouncement()?.textContent).toBe("");
   });
 
   it.each(["clear", "blank"])("ignores an old batch after %s and a newer run", async (action) => {
@@ -348,11 +427,13 @@ describe("query workspace commands", () => {
     }
     await settle();
     expect(gridCells()).toHaveLength(0);
+    expect(queryAnnouncement()?.textContent).toBe("");
     await runQuery([[{ kind: "text", value: "newer" }]]);
     release();
     await settle();
     expect(ipc.nextBatch).toHaveBeenCalledTimes(1);
     expect(gridCells().map((cell) => cell.textContent)).toEqual(["newer"]);
+    expect(queryAnnouncement()?.textContent).toBe("Query complete. 1 row returned.");
     expect(document.querySelector(".query-panel [role='alert']")).toBeNull();
   });
 
