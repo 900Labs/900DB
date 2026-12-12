@@ -16,7 +16,7 @@ The [capability matrix](docs/reference/capability-matrix.md) records development
 
 ## Try the preview
 
-Follow the [local development setup](docs/development/local-setup.md) to build and run the app from source.
+[Run the desktop app from source](docs/development/local-setup.md#run-from-source), then [open a sample database](docs/getting-started/first-connection.md) to browse 150 items, run a query and export three rows to CSV. You can try the whole walkthrough without using your own data.
 
 See the [documentation index](docs/README.md), [compatibility policy](COMPATIBILITY.md), and [privacy model](PRIVACY.md).
 

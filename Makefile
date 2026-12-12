@@ -5,8 +5,8 @@
 .PHONY: install build test lint format typecheck docs docs-verify help-embed info verify boundary boundary-public test-boundary privacy-history privacy-pr
 
 install:
-	cargo fetch
-	npm install
+	cargo fetch --locked
+	npm ci
 
 build:
 	npm run build
@@ -50,7 +50,7 @@ help-embed: docs
 	./scripts/embed-help.sh
 
 info:
-	cargo tauri info
+	npm run tauri -- info
 
 # Public verification: build, test, typecheck, then tracked-repo boundary gates.
 # Does not require the gitignored internal wiki.

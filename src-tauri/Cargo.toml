@@ -11,10 +11,10 @@ name = "db900db-desktop"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "2.8.0" }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.13.0" }
+tauri = { version = "2.13.0", features = [] }
 db900db-core.workspace = true
 # The SPRINT-010 application core composes the M0-05 supervisor with the M0-07
 # SQLite read-only adapter (DB-0010 IPC backend). These are RUNTIME deps of the

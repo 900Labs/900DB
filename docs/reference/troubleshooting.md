@@ -4,6 +4,13 @@
 
 900DB aims to classify failures rather than display “Something went wrong.” Expected categories include DNS/network, timeout, TLS/certificate, authentication, authorization, missing database/file, syntax, constraint, lock/busy, cancellation, transaction-aborted, connection-lost, unsupported, and resource limit.
 
+## Starting the desktop preview
+
+- **Only a browser tab opened.** Run `npm run tauri dev` from the project root and wait for the desktop window. `npm run dev` starts only the interface server.
+- **Port 1420 is in use.** If another preview is running, close it and stop its development server with Ctrl+C in its terminal. Retry once the port is free.
+- **The build stops before launch.** Check the [native prerequisites and tool versions](../development/local-setup.md#run-from-source). Run `npm ci` in the folder containing `package-lock.json`. The initial setup needs network access.
+- **The sample is missing.** Run `python3 scripts/create-sample.py` from the source folder. Use a Python installation with SQLite support and choose the file at the newly printed relative path.
+
 ## Development-build cases
 
 ### Cancelled Open SQLite Database

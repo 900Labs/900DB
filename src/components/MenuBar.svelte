@@ -15,8 +15,8 @@
   let bar: HTMLElement;
   let activeTrigger = $state<string>(MENUS[0]);
   let openMenuId = $state<string | null>(null);
-  let triggerRefs: Record<string, HTMLButtonElement | null> = {};
-  let itemRefs: Record<string, HTMLLIElement | null> = {};
+  const triggerRefs = $state<Record<string, HTMLButtonElement | null>>({});
+  const itemRefs = $state<Record<string, HTMLLIElement | null>>({});
   let focusedItemIndex = $state(0);
 
   function menuItems(menuId: string) {

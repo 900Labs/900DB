@@ -1,5 +1,5 @@
 site_name: 900DB Documentation
-site_description: Local-first visual database manager for PostgreSQL, MySQL, SQLite, and MongoDB
+site_description: Local-first database workbench. The Early Development Preview opens SQLite files.
 # Keep asset links relative so the 404 page also works from a local folder.
 # Omit site_url, repo_url and edit_uri from the offline help package.
 strict: true

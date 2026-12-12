@@ -64,7 +64,7 @@ Do not add "Made with Cursor", `Co-authored-by: Cursor`, or any Cursor/agent tra
 Follow [docs/development/local-setup.md](docs/development/local-setup.md). From a clean checkout:
 
 ```sh
-npm install
+npm ci
 make verify
 ```
 

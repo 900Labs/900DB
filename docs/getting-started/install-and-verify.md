@@ -1,6 +1,8 @@
 # Install and verify
 
-> **No release exists yet.** This page defines the installation documentation and artifacts required before the first public release.
+The **Early Development Preview** runs from source. There are no packaged installers yet. Follow [Run from source](../development/local-setup.md#run-from-source) and [First connection](first-connection.md) to try SQLite with disposable data.
+
+## Planned packaged releases
 
 Each release page will provide:
 

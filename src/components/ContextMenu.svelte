@@ -60,7 +60,7 @@
   } = $props();
 
   let menuEl = $state<HTMLUListElement | null>(null);
-  let itemRefs: Record<string, HTMLLIElement | null> = {};
+  const itemRefs = $state<Record<string, HTMLLIElement | null>>({});
   let savedFocus: HTMLElement | null = null;
   let closed = false;
 

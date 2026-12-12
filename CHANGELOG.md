@@ -6,6 +6,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Added
 
+- A disposable SQLite inventory and a first-run guide covering source setup, paging, a read-only query and CSV export.
 - Initial product and architecture specification.
 - Public documentation, governance, support, privacy, and security scaffolds.
 - Local source archive checks for required build inputs and excluded files.
@@ -18,6 +19,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Security
 
+- Updated the JavaScript build, lint and test dependencies and their lockfile.
 - CSV export now catches formula-like text after line feeds, vertical tabs, form feeds and mixed Unicode whitespace or byte order marks. It preserves the original whitespace and leaves negative numbers unchanged.
 - CSV and NDJSON exports now create a separate temporary file for each operation. Existing `.part` files stay untouched. The writer syncs completed data and checks cancellation before replacing the selected destination.
 
@@ -27,6 +29,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- Menus and the schema tree use reactive element references to keep keyboard focus working without development console warnings.
 - Grid copy and inspection follow the clicked cell in the visible tab. Browse resets the grid on each page. Invalid rows and binary cells show **Unavailable**, and a changed column order stops the query preview.
 - Menus and dialogs keep keyboard focus on the active controls. The opening screen supports the skip link and F6. The SQL editor has an accessible name.
 - **Copy object name** describes the unqualified name copied from the navigator. Activity refreshes after a successful Browse page and shows its generated SQL.

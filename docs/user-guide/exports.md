@@ -14,7 +14,7 @@ The native core classifies the SQL before opening the save dialog. Export accept
 
 ## Formats
 
-- UTF-8 CSV for spreadsheets. It is presentation-oriented and may not preserve every native type.
+- UTF-8 CSV for spreadsheets. The SQLite preview writes data rows in query column order without a header row. CSV may not preserve every native type. See the [three-row sample](../getting-started/first-connection.md#save-the-results).
 - Typed NDJSON for lossless integers, decimals, binary, and time values.
 
 CSV export adds an apostrophe to the start of text that could be interpreted as a spreadsheet formula. It checks for `=`, `+`, `-` and `@` even after a mix of Unicode whitespace and byte order marks (U+FEFF). This includes line feeds, vertical tabs and form feeds. A leading tab or carriage return also triggers protection on its own.

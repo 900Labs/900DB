@@ -258,6 +258,49 @@ describe("context menu App wiring", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps dynamic menu and schema focus bindings free of Svelte warnings", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      stubFetch(() => Promise.resolve({ ok: false }));
+      app = mountApp();
+      await settle();
+
+      const file = app.root.querySelector<HTMLButtonElement>("[role='menubar'] button")!;
+      file.focus();
+      key(file, "Enter");
+      await flush();
+      const firstAction = app.root.querySelector<HTMLLIElement>("[role='menu'] [role='menuitem']")!;
+      expect(document.activeElement).toBe(firstAction);
+      key(firstAction, "Escape");
+      await flush();
+      expect(document.activeElement).toBe(file);
+
+      await connectSession();
+      const object = objectTreeItem("synthetic_events")!;
+      object.focus();
+      key(object, "ArrowRight");
+      await flush();
+      key(object, "ArrowRight");
+      const column = object.querySelector<HTMLLIElement>("[role='group'] [role='treeitem']")!;
+      expect(document.activeElement).toBe(column);
+      key(column, "ArrowLeft");
+      expect(document.activeElement).toBe(object);
+
+      key(object, "F10", { shiftKey: true });
+      await flush();
+      expect(document.activeElement).toBe(menuItems()[0]);
+      key(menuItems()[0], "Escape");
+      await flush();
+      expect(document.activeElement).toBe(object);
+      const bindingWarnings = warn.mock.calls
+        .map(([message]) => String(message))
+        .filter((message) => message.includes("binding_property_non_reactive"));
+      expect(bindingWarnings).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("right-click on an object treeitem opens the target-named menu with ZERO fetch/invoke", async () => {
     const fetchMock = stubFetch(() => Promise.resolve({ ok: false }));
     app = mountApp();

@@ -43,8 +43,15 @@ test("offline help renders every page and searches the local index", async (t) =
   await page.goto(origin + "/?q=ripgrep");
   const result = page.locator('#mkdocs-search-results a[href*="local-setup/"]').first();
   await result.click();
-  await page.locator("h2#bootstrap").waitFor();
+  await page.locator("h2#run-from-source").waitFor();
   assert.match(page.url(), /\/development\/local-setup\//);
+  await page.locator('p a[href*="getting-started/first-connection/"]').click();
+  await page.locator("h2#open-the-sample").waitFor();
+  const examples = await page.locator("pre code").allTextContents();
+  assert.deepEqual(examples.map((example) => example.trim()), [
+    "SELECT id, name, quantity FROM items ORDER BY id LIMIT 3;",
+    "1,Item 001,2\n2,Item 002,4\n3,Item 003,6",
+  ]);
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });

@@ -1,28 +1,45 @@
 # Create a first connection
 
-> **Pre-release.** Development builds open a SQLite file with one button. The numbered wizard below is planned for the first public release.
+Use the SQLite development build to browse a sample inventory, run one query and save a CSV. New sessions start read-only.
 
-## Today: Open SQLite Database
+## Open the sample
 
-1. Start the development build.
-2. Choose **Open SQLite Database** on the start screen, or File → **Open SQLite database…** (`Mod+O`). The start screen says: "Open a SQLite file (Mod+O). New sessions start read-only."
-3. Pick a local `.db` / `.sqlite` file in the operating-system dialog. Cancelling the dialog creates no session.
-4. The session starts read-only. Use a synthetic or disposable file, not a production administrator copy.
+1. Follow [Run from source](../development/local-setup.md#run-from-source). If you skipped the sample, run `python3 scripts/create-sample.py` from the project root in another terminal. Each run creates a new folder under `exports/` and prints the relative path to `inventory.sqlite`.
+2. In the desktop window, choose **Open SQLite Database**. In the project folder, open **exports**, then the sample folder named in the terminal. Select **inventory.sqlite**. Cancelling leaves the start screen unchanged.
+3. Check that the session says **read-only** and the navigator lists **items**. Leave the session in this mode for the entire walkthrough.
 
-Disconnect closes the native session. A reconnect never automatically re-runs a query.
+You can also open a disposable copy of a `.db`, `.sqlite` or `.sqlite3` file. The examples below use the generated sample.
 
-## Planned: connection wizard
+## Browse two pages
 
-1. Open 900DB and choose **Open SQLite Database** or **New connection**.
-2. Select PostgreSQL, MySQL, SQLite, or MongoDB.
-3. Enter a profile label and the required endpoint/database fields.
-4. Leave **Safe mode / read-only intent** enabled.
-5. Choose whether to ask for the secret each session or save it in the operating-system credential store.
-6. Review TLS settings for a remote connection. Verified hostname and certificate validation are the default.
-7. Choose **Test connection**. Testing must not save a password or change the database.
-8. Review the engine/version, authenticated principal where available, and any classified error.
-9. Save the non-secret profile and connect.
+Select **items** in the navigator and press Enter to open **Browse**. Set **Sort** to **id**, leave **Ascending** selected and choose **Apply**. The first page contains 100 rows starting at ID 1. Choose **Next** to see the last 50 starting at ID 101. [Browse](../user-guide/browse-data.md) reads one page at a time.
 
-The app will show the active profile, engine, database/schema context, and safety mode in every working tab.
+## Run a SQLite query
 
-For initial evaluation, use a local synthetic database or a least-privileged test role, not a production administrator account.
+Choose the **Query** tab. Replace the editor contents with this statement and choose **Run**.
+
+```sql
+SELECT id, name, quantity FROM items ORDER BY id LIMIT 3;
+```
+
+You should see these results.
+
+| id | name | quantity |
+|---:|---|---:|
+| 1 | Item 001 | 2 |
+| 2 | Item 002 | 4 |
+| 3 | Item 003 | 6 |
+
+## Save the results
+
+Keep the SQL in the editor. Choose **CSV** and **Export query SQL**. Save as `inventory.csv` in the same sample folder. The app should report **Exported 3 rows (42 bytes)**. Open the file in a text editor. It contains three lines with no header row.
+
+```csv
+1,Item 001,2
+2,Item 002,4
+3,Item 003,6
+```
+
+[Export](../user-guide/exports.md) runs the editor SQL again. The `LIMIT 3` controls the size of this export. The Browse page and any grid selection do not limit it.
+
+Choose **Disconnect** when finished. You can delete the generated sample folder after closing the file. The [draft and Activity history](../user-guide/activity-history.md) are stored separately. See [troubleshooting](../reference/troubleshooting.md) for startup, file and query errors.

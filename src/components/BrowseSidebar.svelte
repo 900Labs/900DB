@@ -43,7 +43,7 @@
   // columns), so ArrowUp/Down/Home/End move between siblings and into/out of
   // expanded groups naturally.
   let focusKey = $state<string | null>(null);
-  let itemRefs: Record<string, HTMLLIElement | null> = {};
+  const itemRefs = $state<Record<string, HTMLLIElement | null>>({});
 
   function itemKey(kind: string, name: string): string {
     return `${kind}:${name}`;

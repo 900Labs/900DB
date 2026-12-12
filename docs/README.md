@@ -4,6 +4,8 @@ This documentation describes the intended 900DB product and, where a page says s
 
 ## Start here
 
+[Run the SQLite preview from source](development/local-setup.md#run-from-source) and [try the sample database](getting-started/first-connection.md). The walkthrough covers Browse, Query and CSV export.
+
 - [Why 900DB](product/why-900db.md)
 - [System requirements and support tiers](getting-started/system-requirements.md)
 - [Install and verify](getting-started/install-and-verify.md)

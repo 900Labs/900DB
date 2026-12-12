@@ -1,24 +1,46 @@
 # Local development setup
 
-> **Pre-release development builds.** A pinned, cleanly building workspace exists (Tauri 2 + Svelte 5/TypeScript/Vite renderer + Rust workspace, including the SQLite adapter and export encoders). An unreleased development build of the SQLite workbench runs from this tree: read-only connect, lazy object tree, a 100-row Browse tab (bound filter/sort, unstable offset), preview-pulled queries with cancel, CSV/NDJSON export through the native save dialog, menus, palette, context menus, offline help, the natively gated write path with OS confirmation dialogs, local drafts and activity history, display/raw/typed cell copy, and an Inspect value modal in this working tree. Packaged builds, the other engines, and qualification targets are planned, not present.
+> **Early Development Preview.** The desktop app opens SQLite files. Packaged installers and platform qualification are still pending.
 
-## Bootstrap
+## Run from source
 
-Pinned toolchain (verified locally on macOS):
+You need Git, Rust via rustup, Node.js 22.22.0 or later in the 22.x series and npm 10.9.0 or later in the 10.x series. The repository pins Rust 1.92.0, Rustfmt and Clippy. Use Python 3.10 or later with SQLite support for the sample.
 
-- Rust 1.92.0 (pinned via `rust-toolchain.toml`, channel `1.92.0`, components `rustfmt`, `clippy`).
-- Node `>=22.22.0 <23`, npm `>=10.9.0 <11` (pinned via `package.json` `engines` and `package-lock.json`).
-- Tauri 2.13.0 for the Rust runtime, JavaScript API and npm CLI, with Svelte 5, Vite and TypeScript.
-- The verification scripts require Git, Bash, Make, Python 3.10 or later and ripgrep (`rg`) on `PATH`. Check with `rg --version` before running the documentation checks.
+Install the [Tauri 2 desktop prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS first. These include Xcode Command Line Tools on macOS, Microsoft C++ Build Tools and WebView2 on Windows, or your distribution's development libraries including WebKitGTK on Linux. On Linux, also read the [offline preparation notes](#linux-build-dependencies).
 
-One bootstrap and one verification command (run from the repository root):
+If you already have the source, open a terminal in the folder containing `package.json` and skip the clone step.
 
 ```sh
-npm ci                 # install the locked renderer and tooling dependencies
-make verify            # build + test + typecheck, then run the public boundary gates
+git clone https://github.com/900Labs/900DB.git
+cd 900DB
 ```
 
-Equivalent per-layer commands: `npm run build`, `npm run test`, `npm run typecheck`, `npm run lint`, `cargo build --workspace`, `cargo test --workspace`, and `make docs`. No cloud account, hosted service, or network egress at runtime is required.
+Install the locked dependencies, create a disposable database and start the desktop app. On Windows, use `py -3` if that is how you run Python.
+
+```sh
+npm ci
+python3 scripts/create-sample.py
+npm run tauri dev
+```
+
+The sample command prints a path under `exports/` relative to the project folder. Keep it handy for the file picker. Skip that command if you have a disposable SQLite copy.
+
+The first build downloads dependencies and compiles Rust. Leave the terminal running. Wait for the **900DB** window with **Open SQLite Database**, then follow [First connection](../getting-started/first-connection.md). The localhost URL in the terminal serves assets to the desktop window. A browser tab cannot open a native session.
+
+For optional in-app help, run `make help-embed` before starting the app. The first help build downloads the [pinned Python toolchain](#documentation-toolchain). Press `F1` or choose **Help → Open local help**. Without this step, help stays disabled.
+
+When finished, disconnect and close the app. If the server is still running, press Ctrl+C in the terminal. See [startup troubleshooting](../reference/troubleshooting.md#starting-the-desktop-preview) if the window did not appear.
+
+## Verify the checkout
+
+Contributors also need Bash, Make, Python 3.10 or later with SQLite support and ripgrep (`rg`) on `PATH`. From the project root after `npm ci`, run
+
+```sh
+rg --version
+make verify
+```
+
+This builds the renderer and Rust workspace, runs the test suites, checks TypeScript and validates the public source tree. Run `npm run lint` and `make docs` separately. The desktop runtime needs no account or hosted service.
 
 Run `make boundary-public` for the public checks alone, including synthetic regression tests. The documentation and sensitive-data scans distinguish a finding (exit 1) from an incomplete scan (exit 2). Fix a missing tool or unreadable input and rerun the check. See [local source archives](releases.md#local-source-archives) to verify a committed snapshot separately.
 
@@ -40,13 +62,9 @@ Before each pull request or edit, run `make privacy-pr` on the branch with `BASE
 
 Run `make test-boundary` for the privacy regressions. They use local Git repositories and a disposable destination to check staged content, earlier commits, PR text and whether a refused push leaves the destination unchanged.
 
-## Running the development build
+## Local data and permissions
 
-```sh
-npm run tauri dev      # dev window at http://localhost:1420 (Vite dev server, local only)
-```
-
-The development build talks only to the native core over the app's permission-gated IPC commands (main window only). Export destinations are chosen in the OS save dialog; elevation and mutation confirmations are native OS dialogs. Local persistence (preferences, the query draft, and the capped executed-statement history) lives in a separate SQLite metadata database under the OS application-data directory; if that store cannot be opened, persistence is skipped (sessions and queries are unaffected) and the very first IPC invoke that races application startup is refused rather than succeeding half-way. To include the offline help package in the dev build, run `make help-embed` first (see below); without it the help menu item stays disabled with the reason "Help package is not installed."
+Only the main window can invoke the native database commands. File selection, export destinations and write confirmations use operating-system dialogs. The app keeps preferences, the query draft and up to 100 executed statements in a separate SQLite store in the application data directory. Removing the sample does not clear these records. If persistence is unavailable, you can still open a database and run queries. A request made before startup finishes may be refused. See [troubleshooting](../reference/troubleshooting.md).
 
 ## Linux build dependencies
 
