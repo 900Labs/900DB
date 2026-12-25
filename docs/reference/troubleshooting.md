@@ -33,6 +33,8 @@ For `[export_protected_destination]`, choose a new filename away from your datab
 
 For `[export_io]`, check that the destination folder still exists, that you can create and rename files there, and that enough free space remains for the new export alongside any previous version. Close applications holding the destination open or try a new name in a private folder.
 
+If the drive filled up, free space or choose another drive. Check the SQL and format, then choose **Export query SQL** again. Restoring space does not restart the export. The new export runs the query again, so the results can change if the data has changed.
+
 If an export was interrupted, check the selected folder for a `.900db-` temporary file. You may need to show hidden files. Only remove it after confirming that it belongs to your interrupted export and that no export is using it. See [file safety](../user-guide/exports.md).
 
 ### Elevation refused (file not writable)

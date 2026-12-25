@@ -118,6 +118,19 @@ fn app_saving_to(target: &Path) -> Db900App {
     )
 }
 
+fn app_counting_saves(target: &Path) -> (Db900App, Arc<AtomicU64>) {
+    let calls = Arc::new(AtomicU64::new(0));
+    let target = target.to_path_buf();
+    let hook: app::SaveDialogHook = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(target.clone())
+        })
+    };
+    (Db900App::with_hooks(hook, Arc::new(|_| true)), calls)
+}
+
 /// An app whose injected save-dialog hook records the suggested default file
 /// name and then cancels (`None`) — the user-cancel stand-in. Returns the app
 /// and the captured suggested names.
@@ -650,18 +663,7 @@ fn explain_only_admits_read_plans_across_query_preview_and_export() {
     for read_only in [true, false] {
         let output = tempfile::tempdir_in(directory.path()).unwrap();
         let target = output.path().join("query-plan.ndjson");
-        let save_dialog_calls = Arc::new(AtomicU64::new(0));
-        let app = Db900App::with_hooks(
-            {
-                let target = target.clone();
-                let calls = Arc::clone(&save_dialog_calls);
-                Arc::new(move |_| {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Some(target.clone())
-                })
-            },
-            Arc::new(|_| true),
-        );
+        let (app, save_dialog_calls) = app_counting_saves(&target);
         let info = app.connect_sqlite(&db.to_string_lossy()).expect("connect");
         let info = if read_only {
             info
@@ -926,37 +928,65 @@ fn export_engine_failures_surface_redacted_adapter_messages() {
 }
 
 #[test]
-fn export_replaces_only_the_chosen_file_after_success() {
+fn export_requires_explicit_retry_after_output_directory_is_restored() {
+    let sql = "SELECT label FROM export_sample WHERE id = 1";
     for (format, name) in [
         (ExportFormat::Csv, "out.csv"),
         (ExportFormat::Ndjson, "out.ndjson"),
     ] {
         let fixture = Fixture::new();
+        let source = fs::read(&fixture.database).unwrap();
         let target = fixture.output.join(name);
         let sibling = fixture.output.join(format!("{name}.part"));
         fs::write(&target, b"previous export").unwrap();
         fs::write(&sibling, b"independent data").unwrap();
-        let app = app_saving_to(&target);
+        let (app, saves) = app_counting_saves(&target);
         let sid = app.connect_sqlite(&fixture.database).unwrap().session_id;
 
-        let outcome = app.export_query(&sid, "SELECT 'complete'", format).unwrap();
+        // A missing directory causes a real open error without filling a disk.
+        let offline = fixture.output.with_file_name("offline");
+        fs::rename(&fixture.output, &offline).unwrap();
+        let error = app
+            .export_query_for_request(&sid, sql, format, 1)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "export open failed [export_io]");
+        assert_eq!(
+            app.supervisor_operation_state(&sid),
+            Some(OperationState::Failed)
+        );
+        assert_eq!(saves.load(Ordering::Relaxed), 1);
+        assert!(!fixture.output.try_exists().unwrap());
+
+        // Restoring access and reading on the same connection must not replay the export.
+        fs::rename(&offline, &fixture.output).unwrap();
+        let read = app.execute_query(&sid, sql).unwrap();
+        assert_eq!(read.rows, vec![vec![DbValue::Text("alpha".to_owned())]]);
+        assert_eq!(saves.load(Ordering::Relaxed), 1);
+        assert_eq!(fs::read(&target).unwrap(), b"previous export");
+        assert_eq!(fs::read(&sibling).unwrap(), b"independent data");
+        assert_files(&fixture.output, &[&target, &sibling]);
+
+        let outcome = app.export_query_for_request(&sid, sql, format, 2).unwrap();
         let ExportOutcome::Completed { summary } = outcome else {
             panic!("a successful replacement must report completion");
         };
-        let bytes = fs::read(&target).unwrap();
+        assert_eq!(
+            app.supervisor_operation_state(&sid),
+            Some(OperationState::Completed)
+        );
+        assert_eq!(saves.load(Ordering::Relaxed), 2);
+        let expected = match format {
+            ExportFormat::Csv => "alpha\r\n",
+            ExportFormat::Ndjson => "[{\"kind\":\"text\",\"value\":\"alpha\"}]\n",
+        };
+        assert_eq!(fs::read(&target).unwrap(), expected.as_bytes());
         assert_eq!(summary.rows_written, 1);
-        assert_eq!(summary.bytes_written, bytes.len() as u64);
+        assert_eq!(summary.bytes_written, expected.len() as u64);
         assert_eq!(summary.format, format);
         assert!(!summary.truncated);
-        match format {
-            ExportFormat::Csv => assert_eq!(bytes, b"complete\r\n"),
-            ExportFormat::Ndjson => assert_eq!(
-                serde_json::from_slice::<Vec<DbValue>>(&bytes).unwrap(),
-                vec![DbValue::Text("complete".to_owned())]
-            ),
-        }
         assert_eq!(fs::read(&sibling).unwrap(), b"independent data");
         assert_files(&fixture.output, &[&target, &sibling]);
+        assert_eq!(fs::read(&fixture.database).unwrap(), source);
     }
 }
 

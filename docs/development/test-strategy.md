@@ -115,6 +115,18 @@ Run `cargo test --locked -p db900db-export` for the streaming writer and `cargo 
 
 The CSV tests compare the exact bytes from the default encoder and the raw encoder with the same input. A native SQLite export checks embedded newlines, quotes, commas, mixed whitespace and byte order marks, plus negative numbers beside text that looks numeric. The test checks the reported row and byte counts against a single logical record. The NDJSON test compares the decoded values with the original query results.
 
+### Full export destination
+
+Run this check manually on a disposable disk image with a hard size limit. Never fill the system drive or a shared volume. Keep the synthetic SQLite database, workspace and logs on a separate filesystem. Verify the mount, its backing image and the size limit before reserving any space. Stop if any check fails.
+
+1. Give the image enough room for the largest complete file. For example, use a 192 MiB image and the [million-row query](#slow-browse-and-export-in-the-desktop-app). Export CSV and typed NDJSON separately. Verify all rows, types and byte counts. Record each file’s digest and move the controls off the image.
+2. For each format, test both a new filename and an existing file with known contents. Add an unrelated sibling such as `report.csv.part`. Record every entry in the output folder, including hidden files, and hash the source database.
+3. Reserve space elsewhere on the image with a bounded file. Leave about 1 MiB free so streaming can start. Choose **Export query SQL**. Confirm that the temporary file received data and the filesystem reported a full volume during writing. The alert should read `export write failed [export_io]` without a path or a success message.
+4. Before releasing space, compare the directory and all original bytes. A new destination must still be absent. Check for stray temporary files and verify the source digest.
+5. Release only the reservation. Run `SELECT 42` on the same connection. Confirm the directory is still unchanged and no export restarted. Retry explicitly and compare the reported counts, final digest and sibling with the controls. Detach the disposable image when finished.
+
+Record the app build, filesystem and use of any picker hook. A missing folder, an injected write error and a per-file size limit exercise different failures. The general `[export_io]` label alone cannot establish that the volume was full.
+
 ## Security/privacy fixtures
 
 - Credentials and secret variants never enter profile files, logs, errors, history, support bundles, or renderer snapshots.

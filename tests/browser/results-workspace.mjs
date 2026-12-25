@@ -879,6 +879,62 @@ test("restored-draft notice follows editing and export outcomes", async (t) => {
   await notice.waitFor({ state: "hidden" });
 });
 
+for (const [format, bytes] of [["Csv", 4], ["Ndjson", 31]]) {
+  test(`${format.toUpperCase()} write failure clears prior success and waits for an explicit retry`, async (t) => {
+    const page = await connectedPage(t);
+    const sql = "SELECT 'ok'";
+    const failure = "export write failed [export_io]";
+    await page.evaluate(({ bytes, failure }) => {
+      const base = window.__TAURI_INTERNALS__.invoke;
+      window.exportsStarted = [];
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command !== "export_query") return base(command, args);
+        window.exportsStarted.push(args);
+        if (window.exportsStarted.length === 2) return Promise.reject(failure);
+        return {
+          status: "completed",
+          summary: { rows_written: 1, bytes_written: bytes, format: args.format, truncated: false },
+        };
+      };
+    }, { bytes, failure });
+
+    const pane = page.getByRole("tabpanel", { name: "Query" });
+    const button = pane.getByRole("button", { name: "Export query SQL", exact: true });
+    const alert = pane.getByRole("alert");
+    const success = `Exported 1 row (${bytes} bytes).`;
+    const expectSuccess = async () => {
+      await pane.getByText(success, { exact: true }).waitFor();
+      await page.getByRole("status").filter({ hasText: success }).waitFor();
+      assert.equal(await alert.count(), 0);
+    };
+    await pane.getByRole("textbox", { name: "SQL editor" }).fill(sql);
+    await pane.getByRole("combobox", { name: "Export format" }).selectOption(format);
+    await button.click();
+    await expectSuccess();
+
+    await button.click();
+    await alert.waitFor();
+    await settle(page);
+    assert.equal(await alert.textContent(), failure);
+    assert.equal(await pane.locator(".export-msg").count(), 0);
+    assert.equal(await page.getByRole("status").filter({ hasText: /Export/i }).count(), 0);
+    assert.ok(await button.isEnabled());
+    assert.equal(await page.evaluate(() => window.exportsStarted.length), 2);
+
+    await button.click();
+    await expectSuccess();
+    const calls = await page.evaluate(() => window.exportsStarted);
+    assert.equal(calls.length, 3);
+    let previousId = 0;
+    for (const { requestId, ...args } of calls) {
+      assert.deepEqual(args, { sessionId: "fixture", sql, format });
+      assert.ok(Number.isSafeInteger(requestId) && requestId > previousId);
+      previousId = requestId;
+    }
+    assert.equal(await page.evaluate(() => window.starts), 0);
+  });
+}
+
 test("a delayed export stays pending until streaming stops and retries only on request", async (t) => {
   const page = await connectedPage(t);
   await openGrid(page, "Browse");
