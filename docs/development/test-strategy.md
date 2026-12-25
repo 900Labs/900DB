@@ -63,6 +63,15 @@ SELECT i FROM seq;
 
 Choose a disposable destination with known contents. After accepting the save dialog, press `Mod+.` while rows are streaming. On interruption, verify the previous bytes, sibling files and temporary file cleanup. On success, check all one million rows. Run `SELECT 43` in the same session. Repeat with larger limits if the work completed too soon. Measure the time to the visible request separately from the time to the final result.
 
+## SQLite lock contention and recovery
+
+Run `cargo test --locked -p db900db-desktop --test app_concurrency --test app_mutation`. Each lock test uses an independent connection to a disposable database. Check the configured 500 ms busy timeout on both read-only and elevated connections. Do not treat it as an elapsed-time guarantee.
+
+- In rollback-journal mode, hold `BEGIN EXCLUSIVE` while a preview tries to read. The timeout case uses SQLite’s usual busy handler. For deterministic Cancel checks, a test callback pauses at an actual lock conflict during preparation or a later pull. Deliver a stale request followed by the matching request. Check the terminal error and Activity. A lock failure after a request to cancel is still a failure. Roll back, check the draft and expired tokens, then run a fresh preview.
+- In WAL mode, have another connection start `BEGIN IMMEDIATE` and insert a row after the app reviews a write. Keep that transaction open through the app’s write failure. Compare the rows visible to both connections before and after the other writer commits. Reject reuse of the first approval. Review and confirm again, then check for exactly one new row from the app and matching Activity entries.
+
+Repeat in the desktop app with and without **Cancel** during the wait. Check the visible error, the editor draft, Activity and the database itself. Verify that unlocking after failure triggers no replay. Record the time to the result separately from when the native command receives Cancel.
+
 ## SQLite Query cancellation
 
 In the renderer tests, delay statement review, open a Browse object and delay its column lookup. Press `Mod+.` once with Browse visible. Release the replies and check that only the original Query starts. Repeat with both reads pending and switch tabs to check which request the menu, palette, toolbar and shortcut target. A held shortcut must not cancel the second operation after the first stops. Test actual SQLite interruption separately.

@@ -1444,3 +1444,126 @@ fn mutation_cancelled_during_prepare_never_steps_or_records_activity() {
     assert_eq!(inserted, 0);
     assert!(app.list_history(10).unwrap().is_empty());
 }
+
+#[test]
+fn rollback_lock_preserves_preview_outcomes_and_requires_an_explicit_retry() {
+    const SQL: &str = "SELECT id FROM items WHERE id >= 923 ORDER BY id";
+    const LOCKED: &str = "sqlite execute failed: The database is busy. \
+        Wait for other operations to finish. [sqlite.locked]";
+    const CANCELLED: &str = "sqlite execute failed: The operation was cancelled before the \
+        statement ran. [sqlite.cancelled_before_step]";
+
+    // A cold connection needs a read lock to prepare the statement. A later
+    // pull already knows the schema and waits for the read lock during step.
+    enum Wait {
+        CancelPrepare,
+        CancelPull,
+        Timeout,
+    }
+    for wait in [Wait::CancelPrepare, Wait::CancelPull, Wait::Timeout] {
+        let (dir, path) = fixture();
+        let writer = Connection::open(&path).unwrap();
+        let journal: String = writer
+            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "delete");
+        let app = Db900App::with_meta_dir(&dir.path().join("workspace"));
+        let session = open_session(&app, &path);
+        app.save_draft(SQL).unwrap();
+        app.review_statement_with_preview(&session, SQL, Some(2))
+            .unwrap();
+        let token = matches!(wait, Wait::CancelPull).then(|| {
+            let first = app.start_preview(&session, SQL, Some(2)).unwrap();
+            assert_item_ids(&first.rows, 923..=1022);
+            first.next_token.unwrap()
+        });
+        assert!(app.list_history(10).unwrap().is_empty());
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        writer.execute_batch(INSERT).unwrap();
+
+        let pull = || match &token {
+            Some(token) => app.next_batch(&session, token),
+            None => app.start_preview(&session, SQL, Some(2)),
+        };
+        let error = if matches!(wait, Wait::Timeout) {
+            // Leave the production busy handler intact for the timeout case.
+            app.inspect_test_connection(&session, |conn, _| {
+                let ms: i64 = conn
+                    .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(ms, 500);
+            });
+            let started = Instant::now();
+            let error = pull().unwrap_err();
+            assert!(started.elapsed() < DEADLINE);
+            error
+        } else {
+            // Synchronize Cancel with SQLite's first actual lock conflict.
+            // Returning false lets SQLite report SQLITE_BUSY with the lock held.
+            app.inspect_test_connection(&session, |conn, _| {
+                conn.busy_handler(Some(|_| {
+                    pause_here();
+                    false
+                }))
+                .unwrap();
+            });
+            let (pause, entered, release) = pause_gate();
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| with_pause(pause, pull));
+                entered.recv_timeout(DEADLINE).expect("SQLite lock wait");
+                let op = wait_for_lane(&app, &session, OperationLane::Interactive);
+                app.cancel_matching(&session, Some(1)).unwrap();
+                assert_eq!(app.test_operation_state(op), Some(OperationState::Running));
+                app.cancel_matching(&session, Some(2)).unwrap();
+                assert_eq!(
+                    app.test_operation_state(op),
+                    Some(OperationState::CancelRequested)
+                );
+                release.send(()).unwrap();
+                worker.join().unwrap().unwrap_err()
+            })
+        };
+        let (message, state, outcome) = match wait {
+            Wait::Timeout => (LOCKED, OperationState::Failed, "failed"),
+            Wait::CancelPrepare => (CANCELLED, OperationState::Canceled, "cancelled"),
+            // SQLite reported a lock failure while stepping. A Cancel request
+            // alone cannot establish that the engine interrupted the read.
+            Wait::CancelPull => (LOCKED, OperationState::Unknown, "failed"),
+        };
+        assert_eq!(error.to_string(), message);
+        assert_eq!(app.supervisor_operation_state(&session), Some(state));
+        let history = app.list_history(10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sql, SQL);
+        assert_eq!(history[0].kind, "read");
+        assert_eq!(history[0].outcome, outcome);
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert_mode(&app, &session, SessionMode::ReadOnly);
+        assert_eq!(app.load_draft().unwrap().as_deref(), Some(SQL));
+        if let Some(token) = token {
+            assert!(app.next_batch(&session, &token).is_err());
+        }
+        assert!(app.start_preview(&session, SQL, Some(2)).is_err());
+        assert_eq!(app.list_history(10).unwrap(), history);
+        app.review_statement_with_preview(&session, SQL, Some(3))
+            .unwrap();
+        let first = app.start_preview(&session, SQL, Some(3)).unwrap();
+        assert_item_ids(&first.rows, 923..=1022);
+        let last = app
+            .next_batch(&session, &first.next_token.unwrap())
+            .unwrap();
+        assert_item_ids(&last.rows, 1023..=1024);
+        assert!(last.next_token.is_none());
+        assert_eq!(
+            app.supervisor_operation_state(&session),
+            Some(OperationState::Completed)
+        );
+        let retried = app.list_history(10).unwrap();
+        assert_eq!(retried.len(), 2);
+        assert_eq!(&retried[1..], history);
+        assert_eq!(retried[0].sql, SQL);
+        assert_eq!(retried[0].kind, "read");
+        assert_eq!(retried[0].outcome, "succeeded");
+    }
+}

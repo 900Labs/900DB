@@ -72,6 +72,8 @@
 //! - **Cells-per-row ceiling** (`cells_per_row_max`): a result wider than the
 //!   ceiling is rejected.
 
+use std::time::Duration;
+
 use db900db_connectors::{
     BatchResult, ColumnDescriptor, ContractError, DatabaseObject, EngineAdapter, EngineId,
     Envelope, ErrorCategory, ExecuteRequest, Interrupt, Limits, ObjectDescriptor, ObjectKind,
@@ -137,11 +139,21 @@ impl SqliteAdapter {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
     }
 
+    // Allow brief contention, but keep the synchronous reviewed-write path
+    // from inheriting the driver's five-second wait. This limits SQLite's
+    // busy sleeps, not the total duration of a statement.
+    fn open_session(path: &str, flags: OpenFlags) -> Result<Connection, ContractError> {
+        reject_uri_query(path)?;
+        let conn = Connection::open_with_flags(path, flags).map_err(error::normalize)?;
+        conn.busy_timeout(Duration::from_millis(500))
+            .map_err(error::normalize)?;
+        Ok(conn)
+    }
+
     /// Convenience: open a read-only connection from a profile (used by tests
     /// and by [`EngineAdapter::connect`]).
     pub fn open(profile: &SqliteProfile) -> Result<Connection, ContractError> {
-        reject_uri_query(&profile.path)?;
-        Connection::open_with_flags(&profile.path, Self::open_flags()).map_err(error::normalize)
+        Self::open_session(&profile.path, Self::open_flags())
     }
 
     /// Open a READ-WRITE connection for the session-elevation mutation path
@@ -160,11 +172,10 @@ impl SqliteAdapter {
     /// connection that cannot write — elevation fails closed and the
     /// caller's session stays read-only.
     pub fn open_read_write(profile: &SqliteProfile) -> Result<Connection, ContractError> {
-        reject_uri_query(&profile.path)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&profile.path, flags).map_err(error::normalize)?;
+        let conn = Self::open_session(&profile.path, flags)?;
         // Fail closed if the engine degraded the open (or the probe itself
         // errored): an elevation that cannot write is not an elevation.
         if conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(true) {

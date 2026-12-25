@@ -388,6 +388,132 @@ fn elevated_insert_executes_and_is_verifiable_on_the_same_session() {
     assert!(!elevated.read_only && info.read_only);
 }
 
+#[test]
+fn wal_writer_contention_preserves_draft_and_requires_a_new_review() {
+    use db900db_core::OperationState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("items.sqlite");
+    let writer = Connection::open(&path).unwrap();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    writer
+        .execute_batch(
+            "CREATE TABLE items(label TEXT NOT NULL);
+             INSERT INTO items VALUES ('original');",
+        )
+        .unwrap();
+    let confirmations = Arc::new(AtomicU64::new(0));
+    let prompts = Arc::clone(&confirmations);
+    let app = Db900App::with_hooks_and_meta_dir(
+        Arc::new(|_| None),
+        Arc::new(move |dialog| {
+            if matches!(dialog, Confirmation::Mutation { .. }) {
+                prompts.fetch_add(1, Ordering::Relaxed);
+            }
+            true
+        }),
+        &dir.path().join("workspace"),
+    );
+    let sid = app
+        .connect_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .session_id;
+    elevate(&app, &sid);
+    let timeout_ms: i64 = app.inspect_test_connection(&sid, |connection, _| {
+        connection
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap()
+    });
+    assert_eq!(timeout_ms, 500);
+    let insert = "INSERT INTO items VALUES ('reviewed')";
+    let read = "SELECT label FROM items ORDER BY rowid";
+    app.save_draft(insert).unwrap();
+    let review = || {
+        app.review_statement(&sid, insert)
+            .unwrap()
+            .review_id
+            .unwrap()
+    };
+    let execute = |id: &str, request| {
+        app.execute_mutation_for_request(&sid, insert, insert, None, id, request)
+    };
+    let rows = || {
+        writer
+            .prepare(read)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+
+    let first = review();
+    // Take the independent write lock after review. Keep it through the entire
+    // request so failure does not depend on timing or a test busy handler.
+    writer
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO items VALUES ('other');")
+        .unwrap();
+    let failure = execute(&first, 1).unwrap_err();
+    assert_eq!(
+        failure.to_string(),
+        "sqlite execute_mutation failed: The database is busy. \
+         Wait for other operations to finish. [sqlite.locked]"
+    );
+    assert_eq!(
+        app.supervisor_operation_state(&sid),
+        Some(OperationState::Failed)
+    );
+    assert_eq!(confirmations.load(Ordering::Relaxed), 1);
+    assert_eq!(app.load_draft().unwrap().as_deref(), Some(insert));
+    assert_eq!(rows(), ["original", "other"]);
+    assert_eq!(
+        app.execute_query(&sid, read).unwrap().rows,
+        vec![vec![DbValue::Text("original".into())]]
+    );
+
+    writer.execute_batch("COMMIT").unwrap();
+    // Releasing the lock cannot replay the write. A fresh request ID alone
+    // cannot reuse the consumed review, either.
+    assert_eq!(
+        app.execute_query(&sid, read).unwrap().rows,
+        vec![
+            vec![DbValue::Text("original".into())],
+            vec![DbValue::Text("other".into())],
+        ]
+    );
+    let stale = execute(&first, 2).unwrap_err();
+    assert!(stale.to_string().contains("review this statement again"));
+    assert_eq!(rows(), ["original", "other"]);
+    assert_eq!(confirmations.load(Ordering::Relaxed), 1);
+    let second = review();
+    assert_ne!(first, second);
+    assert_eq!(execute(&second, 3).unwrap().rows_affected, 1);
+    assert_eq!(
+        app.supervisor_operation_state(&sid),
+        Some(OperationState::Completed)
+    );
+    assert_eq!(confirmations.load(Ordering::Relaxed), 2);
+    assert_eq!(rows(), ["original", "other", "reviewed"]);
+
+    let history = app.list_history(10).unwrap();
+    let entries: Vec<_> = history
+        .iter()
+        .map(|r| (r.sql.as_str(), r.kind.as_str(), r.outcome.as_str()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (insert, "data_write", "succeeded"),
+            (read, "read", "succeeded"),
+            (read, "read", "succeeded"),
+            (insert, "data_write", "failed"),
+        ]
+    );
+}
+
 fn elevate_and_assert(app: &Db900App, info: &SessionInfo) -> SessionInfo {
     let elevated = app
         .request_change_session(&info.session_id)

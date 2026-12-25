@@ -43,7 +43,11 @@ If you toggle the session to read-write and the file cannot be opened for writin
 
 ### Busy or locked database
 
-SQLite `SQLITE_BUSY` and `SQLITE_LOCKED` surface as a timeout/lock class (`sqlite.locked`). Another process may hold the writer. Wait and retry a read. 900DB does not spin forever.
+If you see `[sqlite.locked]`, another connection may be holding a lock. SQLite sessions use a 500 ms busy timeout. A read can be blocked by an exclusive lock. In write-ahead logging (WAL) mode you can often still read the last committed data while another writer is active.
+
+Wait for the result, even if you pressed **Cancel**. SQLite can report a lock failure before it confirms an interruption. A reviewed write can also finish before the app handles Cancel. Check Activity and the affected rows before trying a write again.
+
+After a failed request, releasing the lock does not run the SQL again. Once the other operation has finished, check your draft and choose **Run**. A write requires a fresh review and confirmation.
 
 ### Draft not saved: too large
 
