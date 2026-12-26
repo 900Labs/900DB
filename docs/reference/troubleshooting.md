@@ -27,6 +27,12 @@ The message identifies the failed operation and ends with a label such as `[sqli
 
 The editor draft and local [query history](data-handling.md) can still contain the SQL you entered. Review them before sharing a screenshot.
 
+### SQLite cannot read a file
+
+If you see `[sqlite.corrupt]`, read the sentence before the label. **Check the file format** means SQLite could not recognize the database. Verify that you chose a SQLite file. **SQLite detected corruption** means SQLite found damage. Stop using that copy for changes. Preserve the file and any matching `-wal`, `-shm` or `-journal` files together. Open a separate, known-good backup in read-only mode to check your data. 900DB does not repair the file.
+
+Damage can appear after the database opens. If a later page fails, Browse clears the grid. If Query says **Preview incomplete**, the displayed rows are only the batches received before the failure. A failed read during export leaves any previous destination in place. Check the message before using an existing file. After opening a healthy copy, run the query or export again explicitly.
+
 ### Export file errors
 
 If the app reports `sqlite cell limit`, one TEXT or BLOB exceeded 65,536 bytes. Exclude the large column or select a smaller value, then export again. A smaller row count alone will not help if that value is still present. See [export formats](../user-guide/exports.md#formats).

@@ -173,6 +173,14 @@ For each supported engine/version, prove:
 
 Run `cargo test --locked -p db900db-desktop --test app_browse` for real SQLite paging. The wide-row fixture checks all 105 sorted IDs forward and backward, changes filters and sort direction, switches views and exercises a row larger than the page budget. Run `cargo test --locked -p db900db-sqlite --lib browse::tests` for eviction and offset reconstruction. The [100,000-row benchmark](performance-budget.md) checks every row on the ordinary path.
 
+### Damaged SQLite files
+
+Run `cargo test --locked -p db900db-desktop --test app_damaged`. The suite creates a disposable 180-row database and damages closed copies only. It distinguishes a text file (`SQLITE_NOTADB`) from a truncated database (`SQLITE_CORRUPT`) even though both share the [same error label](../reference/troubleshooting.md#sqlite-cannot-read-a-file). A separate copy opens normally and returns a complete first page before SQLite encounters a damaged table page.
+
+Verify that a refused open preserves the working session. Check the failed second Browse page, the failed Query continuation, its retired token and the single failed Query entry in Activity. For CSV and NDJSON, compare the input, prior output, unrelated sibling and directory contents after each failure. Check both absent and existing destinations. Reopen the healthy control and compare all 180 rows and the exact export bytes.
+
+The browser test uses simulated replies to check that a refused file switch retains the earlier grid, a failed page clears stale rows and a subsequent connection waits for an explicit read. In the desktop app also check the incomplete preview message and the actual files after recovery.
+
 ### Local export checks
 
 Run `cargo test --locked -p db900db-export` for the streaming writer and `cargo test --locked -p db900db-desktop --test app_export --test app_concurrency` for the native SQLite path. The desktop tests use a save-dialog hook and real files in isolated directories. They verify output bytes, row counts, cancellation state, session reuse and every directory entry after an interrupted export. Check protected destinations in both formats, including another session, workspace storage and companion files. Repeat with a database opened during the export. Verify that a refusal leaves the protected files intact and that normal destinations still work. Run separate checks on each supported filesystem and on a volume with constrained space.
