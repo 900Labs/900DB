@@ -36,7 +36,9 @@ The **native confirmation dialog** shows the target database path and the exact 
 
 If the session changes mode while the native write confirmation is open, 900DB refuses the pending write even if the session returns to write mode. Check the current mode and press **Run** to review the statement again. A write canceled while awaiting confirmation or during statement preparation leaves no Activity entry.
 
-**Cancel** targets that attempt only. The write can finish before the request arrives. Check the result and the affected rows before running the statement again. Cancel cannot undo a committed change.
+After you confirm, you can press **Cancel** (`Mod+.`) while SQLite runs the write. The status bar shows **Write cancellation requested.** while the request is pending. It applies only to this attempt. If the request fails and the write is still running, you can press **Cancel** again.
+
+Wait for the result. SQLite can finish a write or report a lock error before cancellation takes effect. Cancel cannot undo a committed change. Check [Activity](activity-history.md) and the affected rows before trying again. Each retry requires a fresh review and confirmation.
 
 ### Enabling write mode
 

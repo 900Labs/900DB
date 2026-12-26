@@ -72,6 +72,14 @@ Run `cargo test --locked -p db900db-desktop --test app_concurrency --test app_mu
 
 Repeat in the desktop app with and without **Cancel** during the wait. Check the visible error, the editor draft, Activity and the database itself. Verify that unlocking after failure triggers no replay. Record the time to the result separately from when the native command receives Cancel.
 
+### Reviewed writes during a lock wait
+
+Repeat the WAL test with a short lock. Use a disposable table with a primary key and choose distinct IDs for the competing writer and the app. After confirming the app’s write, press **Cancel** while the lock is held. Check for **Write cancellation requested.** in the status bar. Release the other writer’s lock before the busy timeout. Run controls without Cancel and with the lock held through the timeout.
+
+Compare the result and Activity with a fresh read from the other connection. A confirmed interruption of this insert should leave only the original and peer rows. A lock error should record `failed`. If the app committed before cancellation took effect, expect `succeeded` and exactly one app row. Check for no automatic retry. Only if the app row is absent, review and confirm the insert again and check for exactly one new row. Run a read on the same session.
+
+The concurrency tests pause inside SQLite during a multi-row insert, at a lock conflict and after a WAL commit. They check the exact rows, Activity and operation state. The browser tests delay native replies to check the pending announcement, retry after a failed Cancel request and isolation from later writes.
+
 ## SQLite Query cancellation
 
 In the renderer tests, delay statement review, open a Browse object and delay its column lookup. Press `Mod+.` once with Browse visible. Release the replies and check that only the original Query starts. Repeat with both reads pending and switch tabs to check which request the menu, palette, toolbar and shortcut target. A held shortcut must not cancel the second operation after the first stops. Test actual SQLite interruption separately.

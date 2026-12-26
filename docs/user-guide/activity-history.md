@@ -19,7 +19,9 @@ A successful Browse page adds its generated `SELECT`, including after filtering,
 | Outcome | `succeeded`, `failed`, or `cancelled` |
 | Time | Local time when the outcome was recorded |
 
-Statements rejected before a preview starts leave no entry. For writes, declining a review, omitting a required typed verb or cancelling before the adapter starts the statement also leaves no entry. Activity records the outcomes of other confirmed write attempts. For example, a write with `RETURNING` records `failed` because the adapter refuses it before it changes any rows. Activity stays on this machine.
+Statements rejected before a preview starts leave no entry. For writes, declining a review, omitting a required typed verb or cancelling before the adapter starts the statement also leaves no entry. If you clear Activity during a write, the pending entry stays out of the list.
+
+If SQLite interrupts a write, Activity shows `cancelled`. If the write commits despite a Cancel request, Activity shows `succeeded`. A lock error still shows `failed`. Check the affected rows before retrying. For example, a write with `RETURNING` records `failed` because the adapter refuses it before it changes any rows. Activity stays on this machine.
 
 ## Bounds and control
 

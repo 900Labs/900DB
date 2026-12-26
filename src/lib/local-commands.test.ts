@@ -512,10 +512,11 @@ describe("query workspace commands", () => {
     ]);
     rejectOldCancel(new Error("obsolete export cancellation failure"));
     await settle();
-    expect(statusText()).toBeNull();
+    expect(statusText()).toBe("Write cancellation requested.");
     expect(document.querySelector(".query-panel [role='alert']")).toBeNull();
     finishWrite({ rows_affected: 0 });
     await settle();
+    expect(statusText()).toBeNull();
     expect(ipc.exportQuery).toHaveBeenCalledTimes(1);
     expect(ipc.browsePage).toHaveBeenCalledTimes(1);
   });

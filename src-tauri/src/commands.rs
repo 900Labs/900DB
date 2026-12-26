@@ -81,9 +81,9 @@
 //! never executes anything. When the store failed to open at startup, every
 //! command returns the distinct honest "local state unavailable" refusal.
 //!
-//! Query preview pulls, Browse pages and exports reserve a native worker
-//! and an interactive lane before dispatch. The WebView can deliver
-//! [`cancel_operation`] while work is queued or running. Writes remain synchronous.
+//! Query preview pulls, Browse pages, exports and reviewed writes reserve
+//! a native worker and an interactive lane before dispatch. The WebView
+//! can deliver [`cancel_operation`] while work is queued or running.
 
 use tauri::{AppHandle, State};
 
@@ -497,18 +497,12 @@ pub fn leave_change_session(
 
 /// Execute ONE gated mutation on an elevated session (DEC-0003 M1 gate).
 ///
-/// Delegates to [`Db900App::execute_mutation_for_request`]. ALL rules are enforced
-/// natively, in order: session exists; supervisor write-enabled;
-/// `confirmed_sql` byte-equal to `sql`; single-statement DataWrite/
-/// SchemaChange classification with a keyword-table primary verb; destructive
-/// statements additionally require `typed_word` to equal the primary verb
-/// (trimmed, case-insensitive); then the adapter runs it in autocommit mode
-/// and returns the changed-row count. Admin verbs, transactions, reads, and
-/// multi-statement/unknown input are refused in every mode. Refusal messages
-/// are distinct, actionable, and redacted — never the statement text.
+/// The native gate consumes a session-bound review and reserves the lane
+/// before dispatch. The worker asks for confirmation without holding a
+/// session lock, then rechecks cancellation and write mode before execution.
 #[tauri::command]
-pub fn execute_mutation(
-    app: State<'_, Db900App>,
+pub async fn execute_mutation(
+    handle: AppHandle,
     session_id: String,
     sql: String,
     confirmed_sql: String,
@@ -516,15 +510,20 @@ pub fn execute_mutation(
     review_id: String,
     request_id: u64,
 ) -> Result<MutationOutcome, String> {
-    app.execute_mutation_for_request(
-        &session_id,
-        &sql,
-        &confirmed_sql,
-        typed_word.as_deref(),
-        &review_id,
-        request_id,
-    )
-    .map_err(app_error_to_string)
+    use tauri::Manager;
+
+    let mutation = handle
+        .state::<Db900App>()
+        .prepare_mutation(
+            &session_id,
+            sql,
+            &confirmed_sql,
+            typed_word.as_deref(),
+            &review_id,
+            request_id,
+        )
+        .map_err(app_error_to_string)?;
+    run_on_worker(handle, mutation, Db900App::run_mutation).await
 }
 
 /// All stored preferences as `(key, value)` pairs (SPRINT-026 local state).

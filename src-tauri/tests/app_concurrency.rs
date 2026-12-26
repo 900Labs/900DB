@@ -22,6 +22,7 @@ use app::{BrowsePageRequest, Db900App, ExportFormat, ExportOutcome};
 const DEADLINE: Duration = Duration::from_secs(10);
 const LONG_QUERY: &str = "SELECT sum(a.id * b.id) FROM items a, items b";
 const REQUEST_BUSY: &str = "A Browse or Export request is in progress";
+const WRITE_BUSY: &str = "A reviewed write is in progress";
 const INSERT: &str = "INSERT INTO items VALUES (1025)";
 
 struct Pause {
@@ -792,6 +793,288 @@ fn matching_cancel_during_save_prevents_output_even_if_a_path_is_chosen() {
     assert_eq!(fs::read(&path).unwrap(), original_db);
 }
 
+fn assert_fixture_ids(connection: &Connection, last: i64) {
+    // The integer primary key is unique, so these bounds and count prove the exact set.
+    let ids: (i64, i64, i64) = connection
+        .query_row("SELECT min(id), max(id), count(*) FROM items", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(ids, (1, last, last));
+}
+
+fn review_write(app: &Db900App, session: &str, sql: &str) -> String {
+    app.review_statement(session, sql)
+        .unwrap()
+        .review_id
+        .unwrap()
+}
+
+fn assert_review_spent(app: &Db900App, session: &str, sql: &str, review: &str, id: u64) {
+    let error = app
+        .prepare_mutation(session, sql.into(), sql, None, review, id)
+        .err()
+        .expect("an old review authorized another write");
+    assert!(
+        error.to_string().contains("review this statement again"),
+        "{error}"
+    );
+}
+
+#[test]
+fn cancel_before_dispatch_in_queue_or_in_confirmation_spends_the_review_without_writing() {
+    let (dir, path) = fixture();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&prompts);
+    let mut app = Db900App::with_hooks_and_meta_dir(
+        Arc::new(|_| None),
+        Arc::new(move |dialog| {
+            if matches!(dialog, app::Confirmation::Mutation { .. }) {
+                observed.fetch_add(1, Ordering::Relaxed);
+                pause_here();
+            }
+            true
+        }),
+        &dir.path().join("metadata"),
+    );
+    // The competing request must reach the session lane, even on one CPU.
+    app.set_test_concurrency_cap(2);
+    let session = open_session(&app, &path);
+    app.request_change_session(&session).unwrap();
+    let before = fs::read(&path).unwrap();
+    let prepare =
+        |review: &str, id| app.prepare_mutation(&session, INSERT.into(), INSERT, None, review, id);
+    let stopped = "operation cancelled before SQLite execution";
+
+    let early = review_write(&app, &session, INSERT);
+    app.cancel_request(&session, 1).unwrap();
+    assert_eq!(prepare(&early, 1).err().unwrap().to_string(), stopped);
+    assert_review_spent(&app, &session, INSERT, &early, 2);
+
+    let pending = review_write(&app, &session, INSERT);
+    let queued = prepare(&pending, 3).unwrap();
+    assert_synchronous_commands_busy(&app, &session, WRITE_BUSY);
+    // A competing request must not steal ownership of Cancel.
+    let busy = app
+        .prepare_browse_page(&session, browse_items(0), 4)
+        .err()
+        .unwrap();
+    assert!(busy
+        .to_string()
+        .contains("another operation is already running"));
+    app.cancel_request(&session, 4).unwrap();
+    app.cancel_matching(&session, Some(3)).unwrap();
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Running)
+    );
+    app.cancel_request(&session, 3).unwrap();
+    assert_eq!(app.run_mutation(queued).unwrap_err().to_string(), stopped);
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Canceled)
+    );
+    assert_review_spent(&app, &session, INSERT, &pending, 5);
+    assert_eq!(prompts.load(Ordering::Relaxed), 0);
+
+    let current = review_write(&app, &session, INSERT);
+    let job = prepare(&current, 6).unwrap();
+    let (pause, entered, release) = pause_gate();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| with_pause(pause, || app.run_mutation(job)));
+        entered.recv_timeout(DEADLINE).expect("native confirmation");
+        app.cancel_request(&session, 6).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap_err().to_string(), stopped);
+    });
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Canceled)
+    );
+    assert_review_spent(&app, &session, INSERT, &current, 7);
+    assert_eq!(prompts.load(Ordering::Relaxed), 1);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(app.list_history(10).unwrap().is_empty());
+
+    let fresh = review_write(&app, &session, INSERT);
+    let retry = prepare(&fresh, 8).unwrap();
+    app.cancel_request(&session, 6).unwrap();
+    // Clearing Activity after dispatch must also apply to a queued write.
+    app.clear_history().unwrap();
+    assert_eq!(app.run_mutation(retry).unwrap().rows_affected, 1);
+    assert_eq!(prompts.load(Ordering::Relaxed), 2);
+    assert_fixture_ids(&Connection::open(&path).unwrap(), 1025);
+    assert!(app.list_history(10).unwrap().is_empty());
+}
+
+#[test]
+fn queued_writes_share_the_worker_limit_and_cannot_run_after_close() {
+    let (_dir, path) = fixture();
+    let mut app = Db900App::with_hooks(
+        Arc::new(|_| None),
+        Arc::new(|dialog| {
+            assert!(matches!(dialog, app::Confirmation::Elevation { .. }));
+            true
+        }),
+    );
+    app.set_test_concurrency_cap(1);
+    let session = open_session(&app, &path);
+    let other = open_session(&app, &path);
+    app.request_change_session(&session).unwrap();
+    let before = fs::read(&path).unwrap();
+    let prepare =
+        |review: &str, id| app.prepare_mutation(&session, INSERT.into(), INSERT, None, review, id);
+
+    let page = app.prepare_browse_page(&other, browse_items(0), 1).unwrap();
+    let refused = review_write(&app, &session, INSERT);
+    let error = prepare(&refused, 1).err().unwrap();
+    assert!(error.to_string().contains("worker limit"), "{error}");
+    drop(page);
+    assert_review_spent(&app, &session, INSERT, &refused, 2);
+
+    let dropped = review_write(&app, &session, INSERT);
+    drop(prepare(&dropped, 3).unwrap());
+    assert_eq!(
+        app.supervisor_operation_state(&session),
+        Some(OperationState::Unknown)
+    );
+    assert_review_spent(&app, &session, INSERT, &dropped, 4);
+
+    let blocked = review_write(&app, &session, INSERT);
+    app.with_synchronous_connection(&session, || {
+        let error = prepare(&blocked, 5).err().unwrap();
+        assert!(
+            error.to_string().contains("schema or session mode command"),
+            "{error}"
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_review_spent(&app, &session, INSERT, &blocked, 6);
+
+    let queued = prepare(&review_write(&app, &session, INSERT), 7).unwrap();
+    app.close_session(&session).unwrap();
+    // Closing retires the supervisor lane, but the worker still occupies a slot.
+    let busy = app
+        .prepare_browse_page(&other, browse_items(0), 2)
+        .err()
+        .unwrap();
+    assert!(busy.to_string().contains("shared worker limit"));
+    assert!(app.run_mutation(queued).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let page = app.prepare_browse_page(&other, browse_items(0), 3).unwrap();
+    assert_item_ids(&app.run_browse_page(page).unwrap().rows, 1..=100);
+}
+
+#[test]
+fn cancel_during_sqlite_write_preserves_interrupt_busy_and_committed_outcomes() {
+    enum Stage {
+        FirstInsert,
+        LockConflict,
+        Committed,
+    }
+    const SQL: &str = "INSERT INTO items SELECT id + 1024 FROM items";
+    for stage in [Stage::FirstInsert, Stage::LockConflict, Stage::Committed] {
+        let (dir, path) = fixture();
+        let peer = Connection::open(&path).unwrap();
+        let mode: String = peer
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let app = Db900App::with_hooks_and_meta_dir(
+            Arc::new(|_| None),
+            Arc::new(|_| true),
+            &dir.path().join("metadata"),
+        );
+        let session = open_session(&app, &path);
+        app.request_change_session(&session).unwrap();
+        let review = review_write(&app, &session, SQL);
+        let job = app
+            .prepare_mutation(&session, SQL.into(), SQL, None, &review, 2)
+            .unwrap();
+        // Synchronize at real SQLite boundaries, without timing the worker.
+        app.inspect_test_connection(&session, |conn, _| match stage {
+            Stage::FirstInsert => conn
+                .update_hook(Some(|_, _: &str, table: &str, id| {
+                    if table == "items" && id == 1025 {
+                        pause_here();
+                    }
+                }))
+                .unwrap(),
+            Stage::LockConflict => {
+                peer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                conn.busy_handler(Some(|_| {
+                    pause_here();
+                    false
+                }))
+                .unwrap();
+            }
+            Stage::Committed => conn
+                .wal_hook(Some(|_: &mut rusqlite::hooks::Wal, _| {
+                    pause_here();
+                    Ok(())
+                }))
+                .unwrap(),
+        });
+        let (pause, entered, release) = pause_gate();
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| with_pause(pause, || app.run_mutation(job)));
+            entered.recv_timeout(DEADLINE).expect("SQLite write hook");
+            if matches!(stage, Stage::Committed) {
+                assert_fixture_ids(&peer, 2048);
+            }
+            let op = wait_for_lane(&app, &session, OperationLane::Interactive);
+            assert_synchronous_commands_busy(&app, &session, WRITE_BUSY);
+            app.cancel_request(&session, 1).unwrap();
+            assert_eq!(app.test_operation_state(op), Some(OperationState::Running));
+            app.cancel_request(&session, 2).unwrap();
+            assert_eq!(
+                app.test_operation_state(op),
+                Some(OperationState::CancelRequested)
+            );
+            release.send(()).unwrap();
+            worker.join().unwrap()
+        });
+        let (state, outcome, expected) = match stage {
+            Stage::FirstInsert => {
+                let error = result.unwrap_err().to_string();
+                assert!(error.ends_with("[sqlite.interrupt]"), "{error}");
+                (OperationState::Canceled, "cancelled", 1024)
+            }
+            Stage::LockConflict => {
+                peer.execute_batch("ROLLBACK").unwrap();
+                let error = result.unwrap_err().to_string();
+                assert!(error.ends_with("[sqlite.locked]"), "{error}");
+                (OperationState::Unknown, "failed", 1024)
+            }
+            Stage::Committed => {
+                assert_eq!(result.unwrap().rows_affected, 1024);
+                (OperationState::Completed, "succeeded", 2048)
+            }
+        };
+        assert_eq!(app.supervisor_operation_state(&session), Some(state));
+        let history = app.list_history(10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sql, SQL);
+        assert_eq!(history[0].kind, "data_write");
+        assert_eq!(history[0].outcome, outcome);
+        assert_review_spent(&app, &session, SQL, &review, 3);
+        assert_fixture_ids(&peer, expected);
+        if !matches!(stage, Stage::Committed) {
+            let fresh = review_write(&app, &session, SQL);
+            let retry = app
+                .execute_mutation_for_request(&session, SQL, SQL, None, &fresh, 4)
+                .unwrap();
+            assert_eq!(retry.rows_affected, 1024);
+            assert_fixture_ids(&peer, 2048);
+            let history = app.list_history(10).unwrap();
+            assert_eq!(history.len(), 2);
+            assert_eq!(history[0].outcome, "succeeded");
+            assert_eq!(history[1].outcome, outcome);
+        }
+    }
+}
+
 #[test]
 fn reviewed_write_only_stops_for_matching_cancel_and_preserves_disk_and_history() {
     let (dir, path) = fixture();
@@ -800,16 +1083,9 @@ fn reviewed_write_only_stops_for_matching_cancel_and_preserves_disk_and_history(
         Arc::new(|_| true),
         &dir.path().join("metadata"),
     );
-    let session = app
-        .connect_sqlite(path.to_str().unwrap())
-        .unwrap()
-        .session_id;
+    let session = open_session(&app, &path);
     app.request_change_session(&session).unwrap();
-    let prior_review = app
-        .review_statement(&session, INSERT)
-        .unwrap()
-        .review_id
-        .unwrap();
+    let prior_review = review_write(&app, &session, INSERT);
     let prior = app
         .execute_mutation_for_request(&session, INSERT, INSERT, None, &prior_review, 1)
         .unwrap();
@@ -836,11 +1112,7 @@ fn reviewed_write_only_stops_for_matching_cancel_and_preserves_disk_and_history(
             .unwrap();
     });
     let sql = "INSERT INTO items VALUES (1026)";
-    let review = app
-        .review_statement(&session, sql)
-        .unwrap()
-        .review_id
-        .unwrap();
+    let review = review_write(&app, &session, sql);
     let (pause, entered, release) = pause_gate();
     thread::scope(|scope| {
         let next = scope.spawn(|| {
@@ -871,17 +1143,8 @@ fn reviewed_write_only_stops_for_matching_cancel_and_preserves_disk_and_history(
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].sql, INSERT);
     assert_eq!(history[0].outcome, "succeeded");
-    assert!(app
-        .execute_mutation_for_request(&session, sql, sql, None, &review, 3)
-        .is_err());
-    // The early Cancel buffer is for async reads. This synchronous write
-    // has not even been reviewed when an unsolicited future ID arrives.
-    app.cancel_request(&session, 4).unwrap();
-    let fresh = app
-        .review_statement(&session, sql)
-        .unwrap()
-        .review_id
-        .unwrap();
+    assert_review_spent(&app, &session, sql, &review, 3);
+    let fresh = review_write(&app, &session, sql);
     let (pause, entered, release) = pause_gate();
     thread::scope(|scope| {
         let next = scope.spawn(|| {

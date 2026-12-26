@@ -992,6 +992,89 @@ test("a delayed export stays pending until streaming stops and retries only on r
   assert.equal(await page.evaluate(() => window.starts), 0);
 });
 
+test("a reviewed write allows Cancel retry and reports only the native outcome", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    let reviews = 0;
+    window.writes = [];
+    window.cancels = [];
+    window.historyLoads = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      switch (command) {
+        case "list_history":
+          window.historyLoads++;
+          return [];
+        case "request_change_session":
+          return { session_id: args.sessionId, engine: "sqlite", read_only: false };
+        case "review_statement":
+          return {
+            class: "data_write", primary_verb: "UPDATE", multi_statement: false,
+            destructive: false, review_id: "review-" + ++reviews,
+          };
+        case "execute_mutation":
+          window.writes.push(args.requestId);
+          return new Promise((resolve, reject) => {
+            window.interruptWrite = () => reject(new Error("operation cancelled before SQLite execution"));
+            window.commitWrite = () => resolve({ rows_affected: 1 });
+          });
+        case "cancel_operation":
+          window.cancels.push(args);
+          if (window.cancels.length !== 2) throw new Error("Could not request cancellation.");
+          return;
+      }
+      return base(command, args);
+    };
+  });
+
+  await page.getByRole("button", { name: "read-only", exact: true }).click();
+  await page.getByRole("button", { name: "read-write", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByText("No activity yet.").waitFor();
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  const alert = page.locator(".query-panel [role=alert]");
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+  const applied = page.getByRole("status").filter({ hasText: "Statement applied" });
+  await editor.fill("UPDATE items SET label = 'reviewed' WHERE id = 1");
+  const startAndFailCancel = async (count) => {
+    await editor.press("Control+Enter");
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await page.waitForFunction((n) => window.writes.length === n, count);
+    assert.ok(await editor.evaluate((el) => el === document.activeElement));
+    await page.keyboard.press("Control+.");
+    await alert.filter({ hasText: "Could not request cancellation." }).waitFor();
+    assert.equal(await page.getByText("Write cancellation requested.").count(), 0);
+    assert.ok(await cancel.isEnabled());
+  };
+
+  await startAndFailCancel(1);
+  await page.keyboard.press("Control+.");
+  const pending = await expectPendingCancel(page, "Write");
+  await settle(page);
+  assert.equal(await alert.count(), 0);
+  assert.equal(await applied.count(), 0);
+  assert.ok(await editor.evaluate((el) => el === document.activeElement));
+  assert.ok(await page.getByRole("button", { name: "Running…" }).isDisabled());
+  assert.equal(await page.evaluate(() => window.historyLoads), 1, "Cancel alone is not a terminal result");
+  await page.evaluate(() => window.interruptWrite());
+  await alert.filter({ hasText: "cancelled before SQLite execution" }).waitFor();
+  assert.equal(await pending.count(), 0);
+  assert.equal(await applied.count(), 0);
+  await page.waitForFunction(() => window.historyLoads === 2);
+  assert.equal(await page.evaluate(() => window.writes.length), 1);
+
+  await startAndFailCancel(2);
+  await page.evaluate(() => window.commitWrite());
+  await applied.filter({ hasText: "rows affected: 1." }).waitFor();
+  assert.equal(await alert.count(), 0);
+  assert.ok(await editor.evaluate((el) => el === document.activeElement));
+  await page.waitForFunction(() => window.historyLoads === 3);
+  const { writes, cancels } = await page.evaluate(() => ({ writes: window.writes, cancels: window.cancels }));
+  assert.equal(writes.length, 2);
+  assert.ok(writes[1] > writes[0]);
+  assert.deepEqual(cancels, [writes[0], writes[0], writes[1]].map((requestId) => ({ sessionId: "fixture", requestId })));
+});
+
 test("Scoped Cancel preserves Browse, export and reviewed write request identity", async (t) => {
   const page = await connectedPage(t);
   const readSql = "SELECT * FROM items";
@@ -1080,7 +1163,12 @@ test("Scoped Cancel preserves Browse, export and reviewed write request identity
       if (attempt === 1) {
         await cancel.click();
         await page.waitForFunction((count) => window.failWorkflowCancel.length === count, ++cancelled);
-        if (isExport) await expectPendingCancel(page, "Export");
+        const pending = await expectPendingCancel(page, isExport ? "Export" : "Write");
+        if (!isExport) {
+          await page.getByRole("tab", { name: "Browse", exact: true }).click();
+          assert.ok(await pending.isVisible(), "a background write keeps its pending status");
+          await page.getByRole("tab", { name: "Query", exact: true }).click();
+        }
         expected.push(["cancel_operation", { sessionId: "fixture", requestId }]);
         assert.deepEqual(await calls(), expected);
       } else {

@@ -241,8 +241,11 @@
     return loading;
   }
 
-  export function cancellationPending(): boolean {
-    return cancelRequest !== null && operationRequest?.kind === "export";
+  export function cancellationStatus(): string {
+    if (cancelRequest === null || operationRequest === null) return "";
+    return operationRequest.kind === "write"
+      ? "Write cancellation requested."
+      : "Export cancellation requested.";
   }
 
   function toMessage(e: unknown): string {
@@ -354,6 +357,8 @@
         dialog.sessionId, dialog.sql, dialog.sql, typed, reviewId, operationRequest.id,
       );
       if (!isCurrent(dialog.sessionId)) return;
+      // A committed write supersedes any error from a failed Cancel request.
+      error = null;
       // rows_affected rendered honestly: the engine's changed-row count for
       // data writes; schema changes report 0 by native determinism, so the
       // schema message does not quote the count.
@@ -481,14 +486,15 @@
       ? { previewId: previewRequest.id }
       : operationRequest !== null ? { requestId: operationRequest.id } : null;
     if (target === null) return;
-    if (operationRequest?.kind === "export") error = null;
+    if (operationRequest !== null) error = null;
     const request = Symbol();
     cancelRequest = request;
     try {
       await cancelOperation(sid, target);
       // Cancelling between pulls can record the terminal outcome even when
-      // the renderer no longer owns the preview.
-      if (isCurrent(sid) && !sessionClosing) onStatementExecuted?.();
+      // the renderer no longer owns the preview. A write refreshes Activity
+      // when it settles, never on a Cancel acknowledgement.
+      if ("previewId" in target && isCurrent(sid) && !sessionClosing) onStatementExecuted?.();
     } catch (e) {
       if (cancelRequest === request && isCurrent(sid) && !sessionClosing) {
         cancelRequest = null;

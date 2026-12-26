@@ -163,7 +163,7 @@
   // Keep each request visible across tab switches, independent of temporary
   // status messages and of which operation a new Cancel would target.
   let cancellingBrowse = $derived.by(() => browsePanel?.cancellationPending());
-  let cancellingExport = $derived.by(() => queryPanel?.cancellationPending());
+  let queryCancellationStatus = $derived.by(() => queryPanel?.cancellationStatus() ?? "");
 
   let availabilityContext = $derived.by(() => ({
     connected: session !== null,
@@ -1250,8 +1250,8 @@
     <span class="cancel-status" aria-live="polite" role={cancellingBrowse ? "status" : undefined}
       >{cancellingBrowse ? "Browse cancellation requested." : ""}</span
     >
-    <span class="cancel-status" aria-live="polite" role={cancellingExport ? "status" : undefined}
-      >{cancellingExport ? "Export cancellation requested." : ""}</span
+    <span class="cancel-status" aria-live="polite" role={queryCancellationStatus ? "status" : undefined}
+      >{queryCancellationStatus}</span
     >
     {#if !cancellingBrowse && blockedByPage !== null && browsePanel?.pageRequestId() === blockedByPage}
       <span class="status" role="status">Wait for the current page or cancel it before opening another object.</span>

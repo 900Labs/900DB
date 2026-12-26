@@ -459,16 +459,12 @@ impl SessionEntry {
 enum WorkerKind {
     Preview,
     BrowseOrExport,
+    Mutation(OperationKind),
 }
 
 // Tauri can dispatch synchronous Cancel before polling an async command.
 // Store exact IDs only. A future Cancel must not advance the request watermark.
 const EARLY_CANCEL_LIMIT: usize = 8;
-
-enum RequestDispatch {
-    Worker,
-    Synchronous,
-}
 
 struct SessionActivity {
     /// Close takes the connection out of the session. A worker that already
@@ -634,6 +630,15 @@ pub(crate) struct PreparedExport {
     format: ExportFormat,
 }
 
+pub(crate) struct PreparedMutation {
+    registration: WorkerRegistration,
+    sql: String,
+    verb: String,
+    destructive: bool,
+    history_kind: &'static str,
+    history_epoch: u64,
+}
+
 struct WorkerRegistration {
     _worker_slot: WorkerSlot,
     entry: Arc<SessionEntry>,
@@ -686,7 +691,7 @@ impl Drop for WorkerRegistration {
 /// [`Db900App::with_hooks`] replaces them.
 pub struct Db900App {
     supervisor: Arc<Mutex<Supervisor>>,
-    read_workers: Arc<Mutex<ConcurrencyBudget>>,
+    workers: Arc<Mutex<ConcurrencyBudget>>,
     sessions: Mutex<HashMap<String, Arc<SessionEntry>>>,
     /// Serializes opening SQLite files with the final export check and rename.
     /// Never held while acquiring a connection, session or supervisor lock.
@@ -701,7 +706,7 @@ pub struct Db900App {
     /// lock is a LEAF: it is never held while acquiring another lock.
     meta: Mutex<Option<MetaStore>>,
     /// Advances with a successful clear under the metadata lock. Pending
-    /// Query previews and Browse pages cannot restore the cleared history.
+    /// workers cannot restore the cleared history.
     history_epoch: AtomicU64,
     /// session-id string -> typed id, so tests can observe supervisor state
     /// even after `close_session` removed the entry (test-only).
@@ -862,7 +867,7 @@ impl Db900App {
         let workspace = meta_dir.map(|dir| dir.join(DB_FILE_NAME));
         Db900App {
             supervisor: Arc::new(Mutex::new(Supervisor::new())),
-            read_workers: Arc::new(Mutex::new(ConcurrencyBudget::from_runtime())),
+            workers: Arc::new(Mutex::new(ConcurrencyBudget::from_runtime())),
             sessions: Mutex::new(HashMap::new()),
             export_protection: Mutex::new(ExportProtection::new(workspace.as_deref())),
             next_review: AtomicU64::new(1),
@@ -990,6 +995,7 @@ impl Db900App {
                 let message = match worker {
                     WorkerKind::Preview => "A query preview is in progress.",
                     WorkerKind::BrowseOrExport => "A Browse or Export request is in progress.",
+                    WorkerKind::Mutation(_) => "A reviewed write is in progress.",
                 };
                 return Err(AppError::new(format!(
                     "{message} Cancel it or wait for it to finish, then try again."
@@ -1261,6 +1267,7 @@ impl Db900App {
         worker: WorkerKind,
         target: CancellationTarget,
     ) -> Result<WorkerRegistration, AppError> {
+        state.check_request(target)?;
         if state.synchronous_connection_accesses != 0 {
             return Err(AppError::new(
                 "A schema or session mode command is in progress. Wait for it to finish, then try again."
@@ -1268,13 +1275,12 @@ impl Db900App {
             ));
         }
         let worker_slot = self.reserve_worker(worker)?;
-        let operation = self.start_operation(
-            entry,
-            state,
-            OperationLane::Interactive,
-            OperationKind::Read,
-            target,
-        )?;
+        let kind = match worker {
+            WorkerKind::Preview | WorkerKind::BrowseOrExport => OperationKind::Read,
+            WorkerKind::Mutation(kind) => kind,
+        };
+        let operation =
+            self.start_operation(entry, state, OperationLane::Interactive, kind, target)?;
         state.worker = Some(worker);
         Ok(WorkerRegistration {
             entry: Arc::clone(entry),
@@ -1285,20 +1291,17 @@ impl Db900App {
     }
 
     fn reserve_worker(&self, worker: WorkerKind) -> Result<WorkerSlot, AppError> {
-        let mut budget = self
-            .read_workers
-            .lock()
-            .expect("read worker budget poisoned");
+        let mut budget = self.workers.lock().expect("worker budget poisoned");
         if !budget.try_acquire() {
             let limit = match worker {
                 WorkerKind::Preview => "preview worker limit",
-                WorkerKind::BrowseOrExport => "shared worker limit",
+                WorkerKind::BrowseOrExport | WorkerKind::Mutation(_) => "shared worker limit",
             };
             return Err(AppError::new(format!(
                 "operation refused: the {limit} is reached; wait for a running operation to finish"
             )));
         }
-        Ok(WorkerSlot(Arc::clone(&self.read_workers)))
+        Ok(WorkerSlot(Arc::clone(&self.workers)))
     }
 
     /// Each pull re-executes the original SQL and skips delivered rows.
@@ -1416,7 +1419,7 @@ impl Db900App {
         target: CancellationTarget,
     ) -> Result<PreparedBrowse, AppError> {
         let history_epoch = self.history_epoch.load(Ordering::Relaxed);
-        let entry = self.begin_request(session_id, target, RequestDispatch::Worker)?;
+        let entry = self.begin_request(session_id, target)?;
         if request.object_name.is_empty() || request.object_name.len() > OBJECT_NAME_MAX {
             return Err(AppError::new(
                 "browse refused: object name is empty or exceeds the name ceiling".to_string(),
@@ -1663,7 +1666,7 @@ impl Db900App {
         format: ExportFormat,
         target: CancellationTarget,
     ) -> Result<PreparedExport, AppError> {
-        let entry = self.begin_request(session_id, target, RequestDispatch::Worker)?;
+        let entry = self.begin_request(session_id, target)?;
         if sql.len() > DEFAULT_LIMITS.cell_string_max {
             return Err(AppError::new(
                 "export refused: statement text exceeds the bounded-input ceiling".to_string(),
@@ -2084,7 +2087,6 @@ impl Db900App {
         &self,
         session_id: &str,
         target: CancellationTarget,
-        dispatch: RequestDispatch,
     ) -> Result<Arc<SessionEntry>, AppError> {
         let entry = self.session_entry(session_id)?;
         if let CancellationTarget::Request(id) = target {
@@ -2097,12 +2099,11 @@ impl Db900App {
                 ));
             }
             state.latest_request_id = id;
-            // Only a worker command can be overtaken before its first poll.
-            // Retire all older IDs, including on validation or admission failure.
-            state.request_cancelled_before_admission =
-                matches!(dispatch, RequestDispatch::Worker) && state.early_cancels.contains(&id);
+            // Check cancellation at worker admission, after a reviewed write
+            // has consumed its matching single-use review. Retire older IDs
+            // even if validation or admission fails.
+            state.request_cancelled_before_admission = state.early_cancels.contains(&id);
             state.early_cancels.retain(|pending| *pending > id);
-            state.check_request(target)?;
         }
         Ok(entry)
     }
@@ -2294,7 +2295,7 @@ impl Db900App {
         })
     }
 
-    /// Execute ONE gated mutation (DEC-0003 M1 gate). ALL rules are enforced
+    /// Prepare one gated mutation for a bounded worker. All rules are enforced
     /// natively, in order:
     ///
     /// 0. oversized statement text is refused up front — the same
@@ -2329,16 +2330,16 @@ impl Db900App {
     /// Every refusal is a distinct, actionable, redacted [`AppError`]; user
     /// statement text is never echoed into an error (the only dynamic tokens
     /// are keyword-table verbs, which are classifier-owned).
-    pub fn execute_mutation_for_request(
+    pub(crate) fn prepare_mutation(
         &self,
         session_id: &str,
-        sql: &str,
+        sql: String,
         confirmed_sql: &str,
         typed_word: Option<&str>,
         review_id: &str,
         request_id: u64,
-    ) -> Result<MutationOutcome, AppError> {
-        self.execute_mutation_with_target(
+    ) -> Result<PreparedMutation, AppError> {
+        self.prepare_mutation_with_target(
             session_id,
             sql,
             confirmed_sql,
@@ -2348,16 +2349,17 @@ impl Db900App {
         )
     }
 
-    fn execute_mutation_with_target(
+    fn prepare_mutation_with_target(
         &self,
         session_id: &str,
-        sql: &str,
+        sql: String,
         confirmed_sql: &str,
         typed_word: Option<&str>,
         review_id: &str,
         target: CancellationTarget,
-    ) -> Result<MutationOutcome, AppError> {
-        let entry = self.begin_request(session_id, target, RequestDispatch::Synchronous)?;
+    ) -> Result<PreparedMutation, AppError> {
+        let history_epoch = self.history_epoch.load(Ordering::Relaxed);
+        let entry = self.begin_request(session_id, target)?;
         // (0) Bounded input, mirroring review_statement's refusal: the
         // statement text is untrusted; refuse it BEFORE the classifier (or
         // any other rule) runs.
@@ -2375,7 +2377,7 @@ impl Db900App {
             ));
         }
         // (3) Classification gate (REAL classifier; fail-closed).
-        let c = classify(sql);
+        let c = classify(&sql);
         if c.multi_statement {
             return Err(AppError::new(
                 "mutation refused: exactly one native statement is allowed per run \
@@ -2430,12 +2432,11 @@ impl Db900App {
         } else {
             (OperationKind::Write, HISTORY_KIND_DATA_WRITE)
         };
-        let operation = {
-            // Consume only the matching review and reserve the operation
-            // before showing the dialog. Neither step holds a lock over it.
+        let registration = {
+            // Retire only this review, even if Cancel arrived before the
+            // command was polled or the shared worker pool is full.
             let mut state = entry.activity();
             state.connection()?;
-            state.check_request(target)?;
             let reviewed = state
                 .pending_write
                 .take_if(|pending| pending.id == review_id && pending.sql == sql);
@@ -2445,17 +2446,44 @@ impl Db900App {
                         .to_owned(),
                 ));
             }
-            self.start_operation(&entry, &mut state, OperationLane::Interactive, kind, target)?
+            self.admit_worker(&entry, &mut state, WorkerKind::Mutation(kind), target)?
         };
-        self.run_registered(&entry, &operation, |active| {
+        Ok(PreparedMutation {
+            registration,
+            sql,
+            verb: verb.to_owned(),
+            destructive: c.destructive,
+            history_kind,
+            history_epoch,
+        })
+    }
+
+    /// The queued job owns its slot and lane through settlement. Check Cancel
+    /// on both sides of native confirmation without holding a session lock.
+    pub(crate) fn run_mutation(
+        &self,
+        mutation: PreparedMutation,
+    ) -> Result<MutationOutcome, AppError> {
+        let PreparedMutation {
+            registration,
+            sql,
+            verb,
+            destructive,
+            history_kind,
+            history_epoch,
+        } = mutation;
+        let WorkerRegistration {
+            entry, operation, ..
+        } = &registration;
+        self.run_registered(entry, operation, |active| {
             // (6) NATIVE user factor (H4): the dialog text carries the EXACT
             // statement for human verification. Declined -> refused, nothing
             // executed (and nothing recorded in history — it never ran).
             let confirmed = (self.confirm)(&Confirmation::Mutation {
                 database_path: entry.path.clone(),
-                sql: sql.to_string(),
-                verb: verb.to_string(),
-                destructive: c.destructive,
+                sql: sql.clone(),
+                verb,
+                destructive,
             });
             active.check_cancellation()?;
             if !confirmed {
@@ -2465,26 +2493,37 @@ impl Db900App {
                         .to_string(),
                 ));
             }
-            let outcome = self.run_sqlite(&entry, active, |conn| {
+            let outcome = self.run_sqlite(entry, active, |conn| {
                 // A write can change row sizes and ordering, even on a
                 // statement failure that leaves earlier changes in place.
                 entry.activity().browse_offsets = BrowseOffsets::default();
                 // Only an attempt that reached SQLite belongs in history.
                 Ok(SqliteAdapter::execute_mutation_cancellable(
                     conn,
-                    sql,
+                    &sql,
                     &DEFAULT_LIMITS,
                     || active.is_cancelled(),
                 ))
             })?;
+            // Use the engine outcome. A late Cancel cannot undo a commit.
             let rows = match outcome {
                 Ok(rows) => {
-                    self.record_history(sql, history_kind, HISTORY_OUTCOME_SUCCEEDED, None);
+                    self.record_history(
+                        &sql,
+                        history_kind,
+                        HISTORY_OUTCOME_SUCCEEDED,
+                        Some(history_epoch),
+                    );
                     rows
                 }
                 Err(e) => {
                     if e.label.as_str() != SqliteAdapter::CANCELLED_BEFORE_STEP {
-                        self.record_history(sql, history_kind, HISTORY_OUTCOME_FAILED, None);
+                        let outcome = if e.category == ErrorCategory::Cancelled {
+                            HISTORY_OUTCOME_CANCELLED
+                        } else {
+                            HISTORY_OUTCOME_FAILED
+                        };
+                        self.record_history(&sql, history_kind, outcome, Some(history_epoch));
                     }
                     return Err(sqlite_error("execute_mutation", e));
                 }
@@ -2708,14 +2747,35 @@ impl Db900App {
         typed_word: Option<&str>,
         review_id: &str,
     ) -> Result<MutationOutcome, AppError> {
-        self.execute_mutation_with_target(
+        let mutation = self.prepare_mutation_with_target(
             session_id,
-            sql,
+            sql.to_owned(),
             confirmed_sql,
             typed_word,
             review_id,
             CancellationTarget::Legacy,
-        )
+        )?;
+        self.run_mutation(mutation)
+    }
+
+    pub fn execute_mutation_for_request(
+        &self,
+        session_id: &str,
+        sql: &str,
+        confirmed_sql: &str,
+        typed_word: Option<&str>,
+        review_id: &str,
+        request_id: u64,
+    ) -> Result<MutationOutcome, AppError> {
+        let mutation = self.prepare_mutation(
+            session_id,
+            sql.to_owned(),
+            confirmed_sql,
+            typed_word,
+            review_id,
+            request_id,
+        )?;
+        self.run_mutation(mutation)
     }
 
     /// Start a preview pull: first 100-row (or byte-capped) batch of `sql`.
@@ -2743,7 +2803,7 @@ impl Db900App {
             cap,
             DEFAULT_LIMITS,
         )));
-        self.read_workers = Arc::new(Mutex::new(ConcurrencyBudget::with_cap(cap)));
+        self.workers = Arc::new(Mutex::new(ConcurrencyBudget::with_cap(cap)));
     }
 
     pub(crate) fn active_test_operation(
