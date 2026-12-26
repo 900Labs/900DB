@@ -32,6 +32,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- SQLite Browse and Query show how wide rows affect page and preview sizes. Offline help lists the row limits and estimated byte limits for pages, batches and previews.
 - The capability matrix now distinguishes manual SQLite cancellation from the 500 ms lock wait. There is no automatic statement deadline.
 - You can now request cancellation while a reviewed SQLite write runs. The status bar shows the request until the write finishes or the request fails. Activity distinguishes an interrupted statement from a lock failure or a completed write.
 - SQLite sessions now use a 500 ms busy timeout instead of the driver's five-second default. When another connection holds a lock, reads and reviewed writes can report the conflict sooner.

@@ -20,7 +20,7 @@ These are targets to validate during M0; lowering them requires an explicit deci
 | 1M-row export memory growth | ≤80 MiB over idle |
 | Cancel response in local UI | ≤2 s to visible request; terminal state remains honest |
 | Live grid DOM nodes | ≤3,000 |
-| Default browse page | 100 rows; never over 1,000 visible page rows |
+| SQLite Browse page | Up to 100 rows or an estimated 512 KiB |
 | Compressed app payload | target ≤30 MiB excluding optional offline WebView runtime |
 | Regression | p95 no worse than 10% without approved exception |
 

@@ -10,7 +10,7 @@ The development tests open a file created with SQLite 3.35.5, check Browse and Q
 - Every session starts read-only. The status-bar toggle can elevate after an operating-system confirm, or return the session to safe mode. If the file is not writable, elevation fails and the session stays read-only.
 - The navigator lists tables and views on connect and loads columns when you expand a branch. It hides the reserved `sqlite_` prefix but includes names such as `sqliteSales`.
 - Browse loads up to 100 rows or an estimated 512 KiB per page with a bound equality filter, column sort, and unstable offset paging. No `COUNT(*)`.
-- Query runs one statement. Reads pull 100-row windows up to 1,000 rows or an estimated 8 MiB. Writes go through classification and two confirms.
+- Query runs one statement. Reads pull up to 100 rows or an estimated 512 KiB per batch. The [preview limits](../reference/capability-matrix.md#sqlite-result-limits) are 1,000 rows or an estimated 8 MiB. Writes go through classification and two confirms.
 - Export reruns the Query editor SQL as CSV or NDJSON. It does not export the Browse page. [Export safeguards](../user-guide/exports.md) protect open databases and workspace storage.
 - Saved drafts reopen without running. [Activity](../user-guide/activity-history.md) keeps up to 100 entries locally.
 

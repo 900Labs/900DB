@@ -69,6 +69,12 @@ Run `python3 scripts/check-sqlite-capabilities.py` to compare the [operation con
 
 Run `cargo test --locked -p db900db-desktop --test app_concurrency sqlite_operation_controls_match_the_bundled_engine`. The test checks the linked SQLite version and the busy timeout in both session modes. It interrupts one read, then pauses the same scan for 550 ms without a competing connection. The scan must finish with the expected row and the session must remain usable. This distinguishes the lock wait from a 500 ms statement deadline. Review the execution path for other timers when updating the manifest.
 
+## SQLite result limits
+
+Run `python3 scripts/check-sqlite-capabilities.py` to compare the [result limits table](../reference/capability-matrix.md#sqlite-result-limits) with `src-tauri/tests/data/sqlite-result-limits.json`. This check also runs in `make boundary-public`.
+
+Run `cargo test --locked -p db900db-desktop --test app_browse --test app_query` against the bundled engine. Check exact fits and one extra row or byte. Verify the IDs across page breaks, the final preview size and the signal that more rows exist. Include text that expands when escaped in JSON to distinguish the estimate from the serialized size.
+
 ## SQLite lock contention and recovery
 
 Run `cargo test --locked -p db900db-desktop --test app_concurrency --test app_mutation`. Each lock test uses an independent connection to a disposable database. Check the configured 500 ms busy timeout on both read-only and elevated connections. Do not treat it as an elapsed-time guarantee.

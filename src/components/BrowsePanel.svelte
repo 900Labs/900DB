@@ -272,11 +272,11 @@
 <section class="browse-panel">
   <h2>Browse {object.kind}: {object.name}</h2>
   <p class="banner" role="status">
-    Offset paging is unstable; row order may change between pages.
+    Offset paging is unstable. Row order may change between pages.
     {#if !totalKnown}
-      Total is unknown — browse never counts the table.
+      Total is unknown. Browse never counts the table.
     {/if}
-    A page holds up to 100 rows. Wide rows can fill a page sooner.
+    A page holds up to 100 rows or an estimated 512 KiB. Wide rows can fill a page sooner.
   </p>
 
   <div class="toolbar">
@@ -343,15 +343,15 @@
         <p class="muted">Refresh the page to load rows.</p>
       {/if}
     {:else if resultColumns.length === 0 && rows.length === 0}
-      <p class="muted">No rows on this page.</p>
+      <p class="muted" role="status">No rows on this page.</p>
     {:else}
       {#if truncated}
         <p class="muted" role="status">
-          Showing {rows.length} rows; more rows may exist after this page.
+          Showing {rows.length} {rows.length === 1 ? "row" : "rows"}; more rows may exist after this page.
         </p>
       {:else}
         <p class="muted" role="status">
-          End of this browse result ({rows.length} rows on the page).
+          End of this browse result ({rows.length} {rows.length === 1 ? "row" : "rows"} on the page).
         </p>
       {/if}
       {#if paging === "unstable"}

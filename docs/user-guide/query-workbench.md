@@ -4,7 +4,9 @@
 
 Type SQL in the editor, press **Run** (`Mod+Enter`), and read a bounded preview. The editor is a plain textarea. Selecting a navigator object prefills a quoted `SELECT` only when the editor is empty or still holds the previous auto-prefill, so a restored draft is not overwritten.
 
-An empty result area shows **No results yet. Run the editor with Mod+Enter.** An untouched draft restored from the last session also shows **Draft restored. It has not been run.** Editing or clearing the draft, running it, or completing an export dismisses this notice. Canceling the export save dialog keeps the notice for an untouched draft.
+Before the first run, the result area shows **No results yet. Run the editor with Mod+Enter.** If the query completes with zero rows, it shows **No rows returned.**
+
+An untouched draft restored from the last session also shows **Draft restored. It has not been run.** Editing or clearing the draft, running it, or completing an export dismisses this notice. Canceling the export save dialog keeps the notice for an untouched draft.
 
 ## Run and cancel
 
@@ -14,7 +16,7 @@ An empty result area shows **No results yet. Run the editor with Mod+Enter.** An
 - Cancelling a statement check or a Browse column lookup prevents that read from starting. You can interrupt a slow Query while waiting for the first rows or for another batch. Rows already delivered by that query stay visible.
 - For a Browse page, an export or a reviewed write, the status bar shows when you request cancellation. Wait for the result to see whether it stopped. If the request fails while the operation is still running, try **Cancel** again.
 - A delayed request cannot stop the next operation, even if it runs the same SQL. A reviewed write can finish before cancellation takes effect. Check the result and the affected rows before you retry. If a column lookup or mode change reports that the session is busy, retry it once the session is idle.
-- The first rows appear as soon as they arrive. **Loading more…** means the app is fetching another batch. Each batch holds up to 100 rows or an estimated 512 KiB. The preview stops at 1,000 rows or an estimated 8 MiB. The app does not add `LIMIT` to your SQL.
+- The first rows appear as soon as they arrive. **Loading more…** means the app is fetching another batch. Each batch holds up to 100 rows or an estimated 512 KiB. The [preview limits](../reference/capability-matrix.md#sqlite-result-limits) apply across batches. The preview stops at 1,000 rows or an estimated 8 MiB. The app does not add `LIMIT` to your SQL.
 - If another row cannot fit, the grid keeps the rows already shown and says more exist. A result that fits exactly is complete. If the first row exceeds the batch limit, select fewer columns. If a later batch fails, the grid keeps the partial result and shows the error. Press **Run** to start a new preview when you are ready.
 - Each batch reruns the read and skips the rows already shown. Use a stable `ORDER BY` when order matters. Changes to the data between batches can change which rows appear. If the returned column names or their order change, the preview stops and keeps the earlier rows. Run the query again to refresh.
 - A row with the wrong number of fields and a cell with invalid binary data show **Unavailable**. You can move past these cells with the arrow keys. You cannot inspect or copy their values.

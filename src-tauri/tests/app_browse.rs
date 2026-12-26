@@ -1,13 +1,16 @@
 //! Browse-page integration proof: 100-row pages, bound equality filter,
 //! enum sort, unstable offset paging, quoted identifiers.
 
-use db900db_connectors::DbValue;
+use db900db_connectors::{DbValue, DEFAULT_LIMITS};
+use db900db_sqlite::browse::BROWSE_PAGE_SIZE;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 #[allow(dead_code)]
 #[path = "../src/app.rs"]
 mod app;
+#[path = "support/result_limits.rs"]
+mod result_limits;
 
 use app::{BrowsePageRequest, Db900App};
 
@@ -228,27 +231,64 @@ fn a_row_larger_than_one_browse_page_cannot_be_skipped() {
 }
 
 #[test]
+fn browse_splits_before_the_first_byte_over_the_estimated_limit() {
+    let (_dir, path) = seeded_db();
+    // 32 bytes of framing plus eight rows of 32 + 17 (id) + 16 + 65,467 bytes.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW exact_fit AS SELECT id, printf('%.*c',65467,char(34)) AS body
+             FROM synthetic_browse WHERE id BETWEEN 1 AND 8;
+             CREATE VIEW extra_byte AS SELECT id, body || CASE WHEN id=8 THEN 'x' ELSE '' END AS body
+             FROM exact_fit;",
+        )
+        .unwrap();
+    let app = Db900App::new();
+    let sid = &app.connect_sqlite(&path).unwrap().session_id;
+    let read = |name, page| app.browse_page(sid, sorted(name, page)).unwrap();
+    let exact = read("exact_fit", 0);
+    assert_eq!(ids(&exact), (1..=8).collect::<Vec<_>>());
+    assert!(!exact.truncated);
+    // Escaping quotes in the JSON reply costs more than the native estimate.
+    let json_bytes = serde_json::to_vec(&exact).unwrap().len();
+    let cap = DEFAULT_LIMITS.batch_byte_absolute;
+    assert_eq!(result_limits::estimated_bytes(exact.rows), cap);
+    assert!(json_bytes > cap);
+
+    let mut first = read("extra_byte", 0);
+    let next = read("extra_byte", 1);
+    assert_eq!(ids(&first), (1..=7).collect::<Vec<_>>());
+    assert!(first.truncated);
+    assert_eq!(ids(&next), [8]);
+    assert!(!next.truncated);
+    assert_eq!(read("extra_byte", 0), first);
+    first.rows.extend(next.rows);
+    assert_eq!(result_limits::estimated_bytes(first.rows), cap + 1);
+}
+
+#[test]
 fn first_page_is_100_rows_and_labeled_unstable() {
     let (_dir, path) = seeded_db();
-    let app = Db900App::new();
-    let info = app.connect_sqlite(&path).expect("connect");
-    let page = app
-        .browse_page(
-            &info.session_id,
-            BrowsePageRequest {
-                sort_column: Some("id".to_string()),
-                sort_direction: Some("asc".to_string()),
-                ..req("synthetic_browse")
-            },
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW exact_page AS SELECT id FROM synthetic_browse WHERE id < 100;
+             CREATE VIEW extra_row AS SELECT id FROM synthetic_browse WHERE id < 101;",
         )
-        .expect("page 0");
-    assert_eq!(page.page_size, 100);
-    assert_eq!(page.rows.len(), 100);
-    assert!(page.truncated);
-    assert_eq!(page.paging, "unstable");
-    assert!(!page.total_known);
-    assert_eq!(int_digits(&page.rows[0][0]), "0");
-    assert_eq!(int_digits(&page.rows[99][0]), "99");
+        .unwrap();
+    let app = Db900App::new();
+    let sid = &app.connect_sqlite(&path).unwrap().session_id;
+    for (name, more) in [("exact_page", false), ("extra_row", true)] {
+        let page = app.browse_page(sid, sorted(name, 0)).unwrap();
+        assert_eq!(page.page_size as usize, BROWSE_PAGE_SIZE);
+        assert_eq!(ids(&page), (0..100).collect::<Vec<_>>());
+        assert_eq!(page.truncated, more);
+        assert_eq!(page.paging, "unstable");
+        assert!(!page.total_known);
+    }
+    let last = app.browse_page(sid, sorted("extra_row", 1)).unwrap();
+    assert_eq!(ids(&last), [100]);
+    assert!(!last.truncated);
 }
 
 #[test]

@@ -10,7 +10,10 @@ pub const MIB: usize = 1024 * 1024;
 
 /// Limits for each batch, cell, and preview.
 ///
-/// - Batch target: ≤ 100 rows / ≤ 256 KiB encoded.
+/// Batch and preview byte limits apply to the envelope estimate. Serialized
+/// JSON can be larger. An adapter may choose a lower row ceiling.
+///
+/// - Batch target: ≤ 100 rows / ≤ 256 KiB.
 /// - Absolute ceiling: 200 rows / 512 KiB.
 /// - Preview cap: 1 000 rows / 8 MiB.
 /// - Cell string/binary/document length + nesting-depth ceilings: concrete
@@ -19,15 +22,15 @@ pub const MIB: usize = 1024 * 1024;
 pub struct Limits {
     /// Soft batch row target (100 by default).
     pub batch_row_target: usize,
-    /// Soft batch encoded-byte target (256 KiB).
+    /// Soft estimated batch size target (256 KiB).
     pub batch_byte_target: usize,
     /// Hard batch row ceiling (200). A batch with more rows is rejected.
     pub batch_row_absolute: usize,
-    /// Hard batch encoded-byte ceiling (512 KiB).
+    /// Hard estimated batch size ceiling (512 KiB).
     pub batch_byte_absolute: usize,
     /// Preview cap across batches (1 000 rows) before truncation/close.
     pub preview_row_cap: usize,
-    /// Preview encoded-byte cap across batches (8 MiB).
+    /// Estimated preview size cap across batches (8 MiB).
     pub preview_byte_cap: usize,
     /// Maximum cells per row, which bounds the size of wide results.
     pub cells_per_row_max: usize,

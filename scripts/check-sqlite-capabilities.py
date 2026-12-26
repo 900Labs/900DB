@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the SQLite operation tables with the manifest exercised by native tests."""
+"""Compare SQLite capability tables with the manifests exercised by native tests."""
 
 import argparse
 import json
@@ -12,15 +12,45 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE_HEADER = "| Capability | PostgreSQL | MySQL | SQLite | MongoDB |\n|---|---:|---:|---:|---:|"
 CONTROLS = "## SQLite operation controls"
 LINK = "[SQLite controls](#sqlite-operation-controls)"
+LIMITS = "## SQLite result limits"
+RESULT_CELLS = {
+    "Table/document browse": "Dev builds ([Browse limits](#sqlite-result-limits), bound filter/sort, unstable offset)",
+    "Native SQL workbench": "Dev builds ([Query limits](#sqlite-result-limits))",
+}
+RESULTS = (
+    ("browse_page", "Browse page", "KiB", 1024),
+    ("query_batch", "Query batch", "KiB", 1024),
+    ("query_preview", "Query preview", "MiB", 1024 * 1024),
+)
 
 
 def unique_fields(pairs):
     if len(dict(pairs)) != len(pairs):
-        raise ValueError("duplicate operation manifest field")
+        raise ValueError("duplicate SQLite manifest field")
     return dict(pairs)
 
 
-def check(manifest, docs):
+def result_table(manifest, version):
+    data = json.loads(manifest, object_pairs_hook=unique_fields)
+    fields = {f"{key}_{suffix}" for key, *_ in RESULTS for suffix in ("rows", "estimated_bytes")}
+    if not isinstance(data, dict) or set(data) != fields | {"sqlite_version"}:
+        raise ValueError("unexpected or missing SQLite result limit fields")
+    if data["sqlite_version"] != version:
+        raise ValueError("SQLite versions differ between manifests")
+    if any(type(data[field]) is not int or data[field] <= 0 for field in fields):
+        raise ValueError("SQLite row and estimated byte limits must be positive integers")
+
+    table = ["| Result | Maximum rows | Estimated size |", "|---|---:|---:|"]
+    for key, label, unit, scale in RESULTS:
+        rows = data[f"{key}_rows"]
+        size, remainder = divmod(data[f"{key}_estimated_bytes"], scale)
+        if remainder:
+            raise ValueError(f"{label} estimated size cannot be expressed in whole {unit}")
+        table.append(f"| {label} | {rows:,} | {size} {unit} |")
+    return "\n".join(table)
+
+
+def check(manifest, limits, docs):
     data = json.loads(manifest, object_pairs_hook=unique_fields)
     fields = {"sqlite_version", "manual_cancel", "busy_timeout_ms", "statement_timeout_ms"}
     if not isinstance(data, dict) or set(data) != fields:
@@ -62,25 +92,49 @@ def check(manifest, docs):
     if blocks[start:start + 2] != expected or docs.count("SQLite development builds use bundled SQLite ") != 1:
         raise ValueError("SQLite version, cancellation, lock wait or statement deadline differs from the manifest")
 
+    if any(cells.get(label) != cell for label, cell in RESULT_CELLS.items()):
+        raise ValueError("the SQLite Browse and Query cells must link to the checked result limits")
+    if any(re.search(r"\d\s*(?:rows?|bytes?|[kmgt]i?b)\b", row[3], re.I) for row in rows):
+        raise ValueError("put SQLite row and byte limits in the dedicated result table")
+    if LIMITS not in blocks or headings.count(LIMITS.casefold()) != 1:
+        raise ValueError("expected one SQLite result limits section")
+    start = blocks.index(LIMITS) + 1
+    expected = [
+        result_table(limits, version),
+        "These limits use the estimated size of the rows and their framing. Serialized JSON can be larger.",
+    ]
+    if blocks[start:start + 2] != expected:
+        raise ValueError("SQLite result limits must match the manifest and describe estimated sizes")
+
     # A second row elsewhere must not reintroduce a combined or conflicting claim.
     labels = [line.strip().strip("|").split("|")[0].strip() for line in docs.splitlines() if "|" in line]
     claims = [label for label in labels if re.search(r"cancel|timeout|deadline|operation controls", label, re.I)]
     if claims != ["Operation controls", "Manual cancellation", "Busy timeout", "Automatic statement deadline"]:
         raise ValueError("unexpected or repeated SQLite operation claim")
+    folded = [label.casefold() for label in labels]
+    required = list(RESULT_CELLS) + [title for _, title, _, _ in RESULTS]
+    for label in required:
+        if folded.count(label.casefold()) != 1:
+            raise ValueError(f"missing or repeated SQLite result claim for {label}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docs", type=Path, default=ROOT / "docs/reference/capability-matrix.md")
     parser.add_argument("--manifest", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-operation-controls.json")
+    parser.add_argument("--limits", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-result-limits.json")
     args = parser.parse_args()
     try:
-        check(args.manifest.read_text(encoding="utf-8"), args.docs.read_text(encoding="utf-8"))
+        check(
+            args.manifest.read_text(encoding="utf-8"),
+            args.limits.read_text(encoding="utf-8"),
+            args.docs.read_text(encoding="utf-8"),
+        )
     except OSError:
-        sys.exit("check-sqlite-capabilities.py: cannot read the manifest or capability matrix")
+        sys.exit("check-sqlite-capabilities.py: cannot read a manifest or capability matrix")
     except ValueError as exc:
         sys.exit(f"check-sqlite-capabilities.py: {exc}")
-    print("check-sqlite-capabilities.py: ok - SQLite version, manual cancellation, lock wait and statement deadline")
+    print("check-sqlite-capabilities.py: ok - SQLite version, operation controls and result limits")
 
 
 if __name__ == "__main__":

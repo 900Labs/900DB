@@ -12,6 +12,8 @@ File → **Settings…** (or the command palette) opens a local-only dialog. Ope
 
 There is no theme, locale, low-resource, TLS, or connection-profile editor in this dialog. SQLite uses a fixed 500 ms busy timeout for lock waits. Settings has no statement timer. See [SQLite controls](capability-matrix.md#sqlite-operation-controls).
 
+The [SQLite result limits](capability-matrix.md#sqlite-result-limits) are fixed in this build. Each Browse page and Query batch holds up to 100 rows or an estimated 512 KiB. A Query preview can span multiple batches, up to 1,000 rows or an estimated 8 MiB.
+
 ## Planned configuration
 
 Later configuration is expected to split into:
@@ -25,8 +27,6 @@ The project will not accept arbitrary driver paths, dynamic native libraries, sh
 
 ## Proposed resource defaults
 
-- Browse pages of up to 100 rows or an estimated 512 KiB.
-- Query previews stop at 1,000 rows or an estimated 8 MiB.
 - Bounded two-batch IPC channel; individual batch no more than 100–200 rows and a defined byte ceiling.
 - Global operation concurrency no greater than the lesser of four and the logical CPU count.
 - Short connection and busy/lock timeouts with explicit user retry.

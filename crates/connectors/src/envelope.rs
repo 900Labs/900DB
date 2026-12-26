@@ -2,7 +2,7 @@
 //!
 //! [`Envelope`] is the concrete payload that carries result rows across the
 //! boundary (it is what gets wrapped by [`crate::wire::Enveloped`] on the wire).
-//! [`Envelope::validate`] checks row count, encoded size, cell limits, and
+//! [`Envelope::validate`] checks row count, estimated size, cell limits, and
 //! nesting depth in linear time. Validate before allocating a serialized
 //! buffer or renderer state.
 
@@ -35,9 +35,8 @@ impl Envelope {
         Envelope { rows: Vec::new() }
     }
 
-    /// Conservative upper-bound estimate of this envelope's serialized byte
-    /// cost. Exposed so callers/tests can drive exact byte boundaries. Sums
-    /// [`DbValue::estimated_encoded_bytes`] plus per-row/per-cell framing.
+    /// Sum [`DbValue::estimated_encoded_bytes`] and fixed row and envelope costs.
+    /// This estimate drives batch and preview limits. Serialized JSON may be larger.
     pub fn estimated_encoded_bytes(&self) -> usize {
         let mut total = 32; // envelope framing
         for row in &self.rows {
@@ -51,15 +50,14 @@ impl Envelope {
 
     /// Validate this envelope against `limits` BEFORE a consumer allocates.
     ///
-    /// Rejects (in order): absolute row count, absolute encoded bytes, per-row
+    /// Rejects (in order): absolute row count, estimated bytes, per-row
     /// cell count, then per-cell string/binary/document/depth/numeric/temporal
     /// ceilings. Returns the FIRST [`ContractError`] of category
     /// [`ErrorCategory::ResourceLimit`] encountered. O(total content).
     ///
     /// This guard runs on already-built in-memory batches produced by an
-    /// adapter; it prevents the *delivery* allocation (serialized IPC buffer /
-    /// renderer DOM) from being driven by an oversized payload. It does not
-    /// itself allocate a serialized form.
+    /// adapter. It checks the budget before delivery without serializing the
+    /// batch or predicting renderer memory use.
     pub fn validate(&self, limits: &Limits) -> Result<(), ContractError> {
         // 1. Absolute row ceiling.
         if self.rows.len() > limits.batch_row_absolute {
@@ -69,7 +67,7 @@ impl Envelope {
             ));
         }
 
-        // 2. Absolute encoded-byte ceiling (conservative estimate).
+        // 2. Ceiling on estimated bytes.
         if self.estimated_encoded_bytes() > limits.batch_byte_absolute {
             return Err(ContractError::limit(
                 LimitKind::BatchBytes,

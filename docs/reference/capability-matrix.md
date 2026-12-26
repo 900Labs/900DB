@@ -11,8 +11,8 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | SSH tunnel | Post | Post | N/A | Post |
 | Lazy object discovery | MVP | MVP | Dev builds (user tables and views on connect, columns on expand) | MVP |
 | Structure/native definition inspection | MVP | MVP | Dev builds (tables/views/columns) | MVP where authoritative |
-| Table/document browse | MVP | MVP | Dev builds (up to 100 rows or an estimated 512 KiB per page, bound filter/sort, unstable offset) | MVP |
-| Native SQL workbench | MVP | MVP | Dev builds | N/A |
+| Table/document browse | MVP | MVP | Dev builds ([Browse limits](#sqlite-result-limits), bound filter/sort, unstable offset) | MVP |
+| Native SQL workbench | MVP | MVP | Dev builds ([Query limits](#sqlite-result-limits)) | N/A |
 | Blank query / Clear result | MVP | MVP | Dev builds (one workspace; Mod+W alias) | MVP |
 | Typed find/aggregation workbench | N/A | N/A | N/A | MVP |
 | Operation controls | MVP | MVP, best-effort control path | [SQLite controls](#sqlite-operation-controls) | MVP, bounded cursor/maxTime |
@@ -42,7 +42,19 @@ A query can keep running after 500 ms. The busy timeout limits the time SQLite s
 
 Press **Cancel** (`Mod+.`) to ask 900DB to stop a Query, Browse page, export or reviewed write. Wait for the result. A lock error can still occur, and a write can commit before cancellation takes effect. Check the affected rows before retrying. See [SQLite lock recovery](troubleshooting.md).
 
-These three controls are checked against a manifest and native tests. Other rows still need that comparison before release.
+## SQLite result limits
+
+| Result | Maximum rows | Estimated size |
+|---|---:|---:|
+| Browse page | 100 | 512 KiB |
+| Query batch | 100 | 512 KiB |
+| Query preview | 1,000 | 8 MiB |
+
+These limits use the estimated size of the rows and their framing. Serialized JSON can be larger.
+
+A wide row can fill a page or batch before it reaches the row limit. Browse continues from the last row shown. Query counts each batch toward the preview limit. An exact fit is complete if no more rows exist. Exports follow [separate rules](../user-guide/exports.md).
+
+The operation controls and result limits above have manifests and native tests. Other capabilities still need verification before release.
 
 ## SQLite workspace
 

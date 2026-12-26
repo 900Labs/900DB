@@ -25,7 +25,8 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
-use db900db_connectors::{DbValue, FloatRepr};
+use db900db_connectors::{DbValue, FloatRepr, DEFAULT_LIMITS};
+use db900db_sqlite::browse::BROWSE_PAGE_SIZE;
 use rusqlite::Connection;
 
 // The `app` core lives in the binary crate; include it directly so this
@@ -33,6 +34,8 @@ use rusqlite::Connection;
 #[allow(dead_code)]
 #[path = "../src/app.rs"]
 mod app;
+#[path = "support/result_limits.rs"]
+mod result_limits;
 
 use app::{ColumnInfo, Db900App};
 
@@ -407,21 +410,45 @@ fn start_query_then_next_batch_pulls_100_row_windows() {
 }
 
 #[test]
+fn sqlite_result_limits_match_the_bundled_engine() {
+    let limits: serde_json::Value =
+        serde_json::from_str(include_str!("data/sqlite-result-limits.json")).unwrap();
+    assert_eq!(
+        limits,
+        serde_json::json!({
+            "sqlite_version": rusqlite::version(),
+            "browse_page_rows": BROWSE_PAGE_SIZE,
+            "query_batch_rows": BROWSE_PAGE_SIZE,
+            "query_preview_rows": DEFAULT_LIMITS.preview_row_cap,
+            "browse_page_estimated_bytes": DEFAULT_LIMITS.batch_byte_absolute,
+            "query_batch_estimated_bytes": DEFAULT_LIMITS.batch_byte_absolute,
+            "query_preview_estimated_bytes": DEFAULT_LIMITS.preview_byte_cap,
+        })
+    );
+}
+
+#[test]
 fn preview_distinguishes_exact_row_cap_from_extra_rows() {
     let app = Db900App::new();
     let sid = app.connect_sqlite(":memory:").unwrap().session_id;
-    for (count, truncated) in [(1_000, false), (1_001, true)] {
+    for count in [100, 101, 1_000, 1_001] {
         let sql = format!("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<{count}) SELECT n FROM seq");
         let mut batch = app.start_query(&sid, &sql).unwrap();
-        for _ in 1..10 {
-            assert_eq!(batch.rows.len(), 100);
-            batch = app
-                .next_batch(&sid, batch.next_token.as_deref().unwrap())
-                .unwrap();
+        let mut seen = 0;
+        let expected = count.min(DEFAULT_LIMITS.preview_row_cap);
+        loop {
+            assert_eq!(batch.rows.len(), (expected - seen).min(BROWSE_PAGE_SIZE));
+            for row in &batch.rows {
+                seen += 1;
+                assert!(
+                    matches!(&row[0], DbValue::Integer { digits, .. } if digits == &seen.to_string())
+                );
+            }
+            assert_eq!(batch.truncated, seen < count);
+            assert_eq!(batch.next_token.is_some(), seen < expected);
+            let Some(token) = batch.next_token else { break };
+            batch = app.next_batch(&sid, &token).unwrap();
         }
-        assert_eq!(batch.rows.len(), 100);
-        assert_eq!(batch.truncated, truncated);
-        assert!(batch.next_token.is_none());
     }
 }
 
@@ -431,7 +458,7 @@ fn preview_byte_cap_stops_even_with_less_than_a_frame_left() {
     let sid = app.connect_sqlite(":memory:").unwrap().session_id;
     // Seven full cells and one variable cell. With width 65,512 the row
     // plus envelope costs exactly 512 KiB under the adapter's estimator.
-    let cells = ["printf('%065512d', n)"; 7].join(", ");
+    let cells = ["printf('%.*c', 65512, char(34))"; 7].join(", ");
     for (width, count, truncated) in [
         (65512, 16, false),
         (65512, 17, true),
@@ -454,6 +481,7 @@ fn preview_byte_cap_stops_even_with_less_than_a_frame_left() {
                 assert_eq!(value.len(), width);
                 assert_eq!(value.trim_start_matches('0'), n.to_string());
                 if n < 16 {
+                    assert!(batch.truncated);
                     batch = app
                         .next_batch(&sid, batch.next_token.as_deref().unwrap())
                         .unwrap();
@@ -463,6 +491,12 @@ fn preview_byte_cap_stops_even_with_less_than_a_frame_left() {
         assert_eq!(batch.truncated, truncated);
         assert!(batch.next_token.is_none());
         assert!(serde_json::to_value(&batch).unwrap()["next_token"].is_null());
+        if width == 65512 {
+            let json_bytes = serde_json::to_vec(&batch).unwrap().len();
+            let estimated = result_limits::estimated_bytes(batch.rows);
+            assert_eq!(estimated, DEFAULT_LIMITS.batch_byte_absolute);
+            assert!(json_bytes > estimated);
+        }
     }
 }
 
@@ -470,20 +504,36 @@ fn preview_byte_cap_stops_even_with_less_than_a_frame_left() {
 fn preview_stops_when_the_next_row_cannot_fit_the_remaining_budget() {
     let app = Db900App::new();
     let sid = app.connect_sqlite(":memory:").unwrap().session_id;
-    // Each batch carries eight long rows. After sixteen batches the remaining
-    // budget can hold an envelope, but cannot hold a seventeenth batch's row.
-    let sql = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<150)
-               SELECT printf('%065480d', n) FROM seq";
-    let mut batch = app.start_query(&sid, sql).unwrap();
-    for _ in 0..16 {
-        assert_eq!(batch.rows.len(), 8);
-        batch = app
-            .next_batch(&sid, batch.next_token.as_deref().unwrap())
-            .unwrap();
+    // Sixteen batches of eight rows leave exactly 512 estimated bytes.
+    // The final envelope needs 80 bytes of framing plus its text.
+    for width in [432, 433] {
+        let sql = format!(
+            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<129)
+            SELECT printf('%0*d', CASE WHEN n<=128 THEN 65480 ELSE {width} END, n) FROM seq"
+        );
+        let mut batch = app.start_query(&sid, &sql).unwrap();
+        let mut bytes = 0;
+        for _ in 0..16 {
+            assert_eq!(batch.rows.len(), 8);
+            assert!(batch.truncated);
+            bytes += result_limits::estimated_bytes(batch.rows);
+            batch = app
+                .next_batch(&sid, batch.next_token.as_deref().unwrap())
+                .unwrap();
+        }
+        assert_eq!(DEFAULT_LIMITS.preview_byte_cap - bytes, 512);
+        assert!(batch.next_token.is_none());
+        assert_eq!(batch.truncated, width == 433);
+        if width == 432 {
+            assert_eq!(batch.rows, [vec![DbValue::Text(format!("{:0432}", 129))]]);
+            assert_eq!(
+                bytes + result_limits::estimated_bytes(batch.rows),
+                DEFAULT_LIMITS.preview_byte_cap
+            );
+        } else {
+            assert!(batch.rows.is_empty());
+        }
     }
-    assert!(batch.rows.is_empty());
-    assert!(batch.truncated);
-    assert!(batch.next_token.is_none());
     assert_eq!(app.execute_query(&sid, "SELECT 1").unwrap().rows.len(), 1);
 }
 

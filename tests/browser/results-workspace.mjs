@@ -137,12 +137,94 @@ async function openGrid(page, pane) {
   return grid;
 }
 
+test("Query distinguishes no results from a first row too wide for a batch", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "start_query") return base(command, args);
+      const columns = Array.from({ length: 10 }, (_, i) => "value_" + i);
+      return { columns, rows: [], truncated: ++window.starts === 1, next_token: null };
+    };
+  });
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  const results = page.locator(".query-panel .results");
+  await run.click();
+  await results.getByRole("status").filter({
+    hasText: "The first row exceeds the estimated 512 KiB batch limit. Select fewer columns.",
+  }).waitFor();
+  assert.equal(await page.getByText(/Query complete|No rows returned/).count(), 0);
+  await run.click();
+  await results.getByText("No rows returned.").waitFor();
+  await page.getByRole("status").filter({ hasText: "Query complete. 0 rows returned." }).waitFor();
+  assert.equal(await results.getByRole("status").count(), 0);
+});
+
+test("Query distinguishes exactly 1,000 rows from an excluded next row", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "start_query" && command !== "next_batch") return base(command, args);
+      if (command === "start_query") window.starts++;
+      const offset = command === "start_query" ? 0 : Number(args.token);
+      const rows = Array.from({ length: 100 }, (_, i) => [{ kind: "text", value: String(offset + i) }]);
+      const next = offset + rows.length;
+      return {
+        columns: ["id"], rows,
+        truncated: next < 1000 || window.starts === 2,
+        next_token: next < 1000 ? String(next) : null,
+      };
+    };
+  });
+  const grid = await openGrid(page, "Query");
+  await page.getByRole("status").filter({ hasText: "Query complete. 1000 rows returned." }).waitFor();
+  assert.equal(await grid.getAttribute("aria-rowcount"), "1001");
+  assert.equal(await page.getByText(/More rows exist/).count(), 0);
+
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Showing the first 1000 rows. More rows exist." }).waitFor();
+  assert.equal(await grid.getAttribute("aria-rowcount"), "1001");
+  assert.equal(await page.getByText(/Query complete/).count(), 0);
+});
+
+test("Browse enables Next on a short page and stops on an exact 100-row page", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "browse_page") return base(command, args);
+      const page = args.request.page;
+      const columns = ["id", "a", "b", "c", "d", "e"];
+      // One wide row per page. The remaining small rows fit on page two.
+      const rows = Array.from({ length: page === 0 ? 1 : 100 }, (_, i) => [
+        { kind: "text", value: String(page + i + 1) },
+        ...columns.slice(1).map(() => ({ kind: "text", value: i === 0 ? "x".repeat(60 * 1024) : "" })),
+      ]);
+      return { ...(await base(command, args)), columns, rows, page, truncated: page === 0 };
+    };
+  });
+  const grid = await openGrid(page, "Browse");
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  const status = page.locator(".browse-panel .results").getByRole("status");
+  await page.getByRole("status").filter({ hasText: "A page holds up to 100 rows or an estimated 512 KiB." }).waitFor();
+  assert.match(await status.textContent(), /Showing 1 row; more rows may exist/);
+  assert.ok(await next.isEnabled());
+  await next.click();
+  await status.filter({ hasText: "End of this browse result (100 rows on the page)." }).waitFor();
+  assert.equal(await grid.getByRole("gridcell").first().textContent(), "2");
+  assert.equal(await grid.getAttribute("aria-rowcount"), "101");
+  assert.ok(await next.isDisabled());
+});
+
 test("a terminal byte-limited reply keeps earlier rows and stops pulling", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {
     const base = window.__TAURI_INTERNALS__.invoke;
     window.pulls = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "export_query") throw new Error("Export failed.");
       if (command === "next_batch") {
         window.pulls.push(args.token);
         if (window.pulls.length > 1) throw new Error("no remaining batch");
@@ -152,11 +234,18 @@ test("a terminal byte-limited reply keeps earlier rows and stops pulling", async
     };
   });
   const grid = await openGrid(page, "Query");
-  await page.getByText(/Showing the first 100 rows/).waitFor();
+  const limited = page.getByRole("status").filter({ hasText: "Showing the first 100 rows. More rows exist." });
+  await limited.waitFor();
+  assert.match(await limited.textContent(), /Each batch holds up to 100 rows or an estimated 512 KiB/);
+  assert.match(await limited.textContent(), /The preview holds up to 1,000 rows or an estimated 8 MiB/);
   assert.deepEqual(await page.evaluate(() => window.pulls), ["100"]);
   assert.equal(await grid.getAttribute("aria-rowcount"), "101");
   assert.equal(await page.locator(".query-panel [role=alert]").count(), 0);
   assert.ok(await page.getByRole("button", { name: "Run", exact: true }).isEnabled());
+
+  await page.getByRole("button", { name: "Export query SQL" }).click();
+  await page.getByRole("alert").filter({ hasText: "Export failed." }).waitFor();
+  assert.ok(await limited.isVisible(), "an unrelated export failure does not change the preview outcome");
 });
 
 test("a refused continuation keeps partial rows and waits for an explicit new Run", async (t) => {
@@ -183,6 +272,8 @@ test("a refused continuation keeps partial rows and waits for an explicit new Ru
   const grid = await openGrid(page, "Query");
   const alert = page.locator(".query-panel [role=alert]");
   await alert.filter({ hasText: "try again" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "Preview incomplete. Showing 100 rows." }).waitFor();
+  assert.equal(await page.getByText(/More rows exist/).count(), 0);
   await activity.getByText("failed", { exact: true }).waitFor();
   await settle(page);
   assert.equal(await grid.getAttribute("aria-rowcount"), "101");

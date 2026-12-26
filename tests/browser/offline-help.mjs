@@ -79,6 +79,29 @@ test("offline help renders every page and searches the local index", async (t) =
     ["Busy timeout", "500 ms for lock waits"],
     ["Automatic statement deadline", "None"],
   ]);
+  for (const [path, name] of [
+    ["reference/capability-matrix", "Browse limits"],
+    ["reference/capability-matrix", "Query limits"],
+    ["development/test-strategy", "result limits table"],
+    ["databases/sqlite", "preview limits"],
+    ["reference/configuration", "SQLite result limits"],
+    ["user-guide/query-workbench", "preview limits"],
+    ["user-guide/browse-data", "size estimate"],
+  ]) {
+    await page.goto(origin + "/" + path + "/");
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.waitForURL(origin + "/reference/capability-matrix/#sqlite-result-limits");
+    await page.locator("h2#sqlite-result-limits").waitFor();
+  }
+  const limits = page.getByRole("table").filter({ hasText: "Query preview" });
+  assert.deepEqual(await limits.locator("tbody tr").evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.cells, (cell) => cell.textContent.trim()))
+  ), [
+    ["Browse page", "100", "512 KiB"],
+    ["Query batch", "100", "512 KiB"],
+    ["Query preview", "1,000", "8 MiB"],
+  ]);
+  await page.getByText("Serialized JSON can be larger.", { exact: false }).waitFor();
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });

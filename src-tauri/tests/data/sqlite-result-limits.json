@@ -1,0 +1,9 @@
+{
+  "sqlite_version": "3.55.0",
+  "browse_page_rows": 100,
+  "query_batch_rows": 100,
+  "query_preview_rows": 1000,
+  "browse_page_estimated_bytes": 524288,
+  "query_batch_estimated_bytes": 524288,
+  "query_preview_estimated_bytes": 8388608
+}

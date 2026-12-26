@@ -61,7 +61,7 @@
 //! ## Bounded-results policy
 //!
 //! [`EngineAdapter::execute`] enforces the M0-04 [`Limits`]:
-//! - **Absolute row ceiling** (`batch_row_absolute`) and **absolute encoded-byte
+//! - **Absolute row ceiling** (`batch_row_absolute`) and **absolute estimated-byte
 //!   ceiling** (`batch_byte_absolute`): the batch is capped at the ceiling and
 //!   returned with `truncated = true` (TRUNCATION, not an error). At-limit
 //!   results return `truncated = false`; `limit + 1` rows sets `truncated = true`.

@@ -274,12 +274,9 @@ pub enum DbValue {
 }
 
 impl DbValue {
-    /// Conservative upper-bound estimate of this value's serialized byte cost,
-    /// used by the DoS guard ([`crate::envelope::Envelope::validate`]) to reject
-    /// oversized batches BEFORE a consumer allocates a serialized buffer.
-    ///
-    /// Over-estimates on purpose: a DoS guard that rejects slightly too much is
-    /// safe; one that under-counts is not. O(1) per scalar, O(n) over containers.
+    /// Estimated cost of this cell for [`crate::envelope::Envelope::validate`].
+    /// Text counts UTF-8 bytes before JSON escaping, so serialized values may
+    /// be larger. O(1) per scalar, O(n) over containers.
     pub fn estimated_encoded_bytes(&self) -> usize {
         let base = 16; // discriminant + framing overhead per cell
         match self {

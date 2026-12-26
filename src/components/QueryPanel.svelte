@@ -74,14 +74,15 @@
   let lastPrefill = $state("");
   let rows = $state<DbValue[][]>([]);
   let resultColumns = $state<string[]>([]);
-  let truncated = $state(false);
+  // Export and write errors must not change the outcome of an earlier preview.
+  let previewState = $state<"none" | "complete" | "limited" | "incomplete">("none");
   let loading = $state(false);
   // Identity spans classification and every batch of this particular Run.
   // Clearing a read must never release the busy state of a write or export.
   // The panel is keyed by session. Carry this ID across the IPC boundary
   // so a delayed Cancel cannot terminate a replacement read.
   let previewSequence = 0;
-  let previewRequest: { id: number; reviewing: boolean } | null = null;
+  let previewRequest = $state.raw<{ id: number; reviewing: boolean } | null>(null);
   let operationRequest: { id: number; kind: "export" | "write" } | null = null;
   let cancelRequest = $state<symbol | null>(null);
 
@@ -427,7 +428,7 @@
             receivedBatch = true;
             rows = partial.rows;
             resultColumns = partial.columns;
-            truncated = partial.truncated;
+            previewState = partial.truncated ? "limited" : "complete";
           },
           current,
         );
@@ -449,17 +450,19 @@
         error = refusalMessage(review);
         rows = [];
         resultColumns = [];
-        truncated = false;
+        previewState = "none";
       }
     } catch (e) {
       if (!current()) return;
       error = toMessage(e);
       // A late failure must not discard rows from this run or leave an
       // earlier run's columns attached to a failed first batch.
-      if (!receivedBatch) {
+      if (receivedBatch) {
+        previewState = "incomplete";
+      } else {
         rows = [];
         resultColumns = [];
-        truncated = false;
+        previewState = "none";
       }
     } finally {
       if (current()) {
@@ -556,7 +559,7 @@
     invalidatePreview();
     rows = [];
     resultColumns = [];
-    truncated = false;
+    previewState = "none";
     error = null;
     clearOperationStatus();
     mutationMsg = null;
@@ -731,26 +734,31 @@
   {/if}
 
   <div class="results">
-    {#if loading && rows.length === 0}
+    {#if previewRequest && rows.length === 0}
       <p class="muted">Running query…</p>
-    {:else if headers.length === 0}
+    {:else if previewState === "none"}
       <p class="muted">No results yet. Run the editor with Mod+Enter.</p>
       {#if draftRestored}
         <p class="muted">Draft restored. It has not been run.</p>
       {/if}
     {:else}
-      {#if loading}
+      {@const rowCount = `${rows.length} ${rows.length === 1 ? "row" : "rows"}`}
+      {#if previewRequest}
         <p class="muted" role="status">Loading more…</p>
-      {:else if truncated && error}
-        <p class="muted" role="status">Preview incomplete. Showing {rows.length} rows.</p>
-      {:else if truncated && rows.length === 0}
+      {:else if previewState === "incomplete"}
+        <p class="muted" role="status">Preview incomplete. Showing {rowCount}.</p>
+      {:else if previewState === "limited" && rows.length === 0}
         <p class="muted" role="status">
-          The first row exceeds the 512 KiB batch limit. Select fewer columns.
+          The first row exceeds the estimated 512 KiB batch limit. Select fewer columns.
         </p>
-      {:else if truncated}
+      {:else if previewState === "limited"}
         <p class="muted" role="status">
-          Showing the first {rows.length} rows. More rows exist. Preview limits are 1,000 rows or 8 MiB.
+          Showing the first {rowCount}. More rows exist.
+          Each batch holds up to 100 rows or an estimated 512 KiB.
+          The preview holds up to 1,000 rows or an estimated 8 MiB.
         </p>
+      {:else if rows.length === 0}
+        <p class="muted">No rows returned.</p>
       {/if}
       {#key resultVersion}
         <ResultsGrid
