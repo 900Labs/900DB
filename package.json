@@ -19,7 +19,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "tauri": "tauri"
+    "tauri": "node scripts/tauri.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

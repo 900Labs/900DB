@@ -2,7 +2,7 @@
 # cloud account is required at runtime. Build-time dependency fetch never uploads
 # repository content.
 
-.PHONY: install build test lint format typecheck docs docs-verify help-embed info verify boundary boundary-public test-boundary privacy-history privacy-pr
+.PHONY: install build test lint format typecheck docs docs-verify help-embed info verify boundary boundary-public test-boundary privacy-history privacy-pr privacy-app
 
 install:
 	cargo fetch --locked
@@ -14,6 +14,7 @@ build:
 
 test:
 	npm run test
+	node --test scripts/tests/tauri.test.mjs
 	cargo test --workspace
 
 lint:
@@ -64,6 +65,11 @@ privacy-pr:
 	@test -n "$$BASE" && test -n "$$PR_TEXT" || { echo "Set BASE and PR_TEXT for the proposed pull request." >&2; exit 2; }
 	@ref=$$(git symbolic-ref --quiet HEAD) && \
 		python3 -B scripts/check_git_privacy.py --base="$$BASE" --ref-name="$$ref" --pr-text="$$PR_TEXT"
+
+# Rescan the exact staged app independently of the build command.
+privacy-app:
+	@test -n "$$APP" || { echo "Set APP to the local 900DB.app bundle." >&2; exit 2; }
+	@node scripts/tauri.mjs check-app
 
 # Tracked-tree boundary gates. A clean public clone can run this.
 boundary-public:

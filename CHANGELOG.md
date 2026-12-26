@@ -20,6 +20,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Security
 
+- The npm build for a local macOS app remaps Rust source paths and checks the finished app for known local path and identity markers. A failed or incomplete check stops the command.
+
 - CSV and NDJSON exports refuse destinations used by open SQLite databases, the local workspace database and their journal, WAL and shared-memory files.
 
 - Updated the JavaScript build, lint and test dependencies and their lockfile.

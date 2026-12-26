@@ -8,6 +8,20 @@ Run `make privacy-history` from a complete, trusted clone of each proposed branc
 
 An archive contains a selection of one tree. Deleting a file in a later commit or excluding it from the archive leaves its earlier versions in Git history. When starting with a fresh source snapshot, retain the licenses, notices and contributor credit, then verify the exact new history in isolation.
 
+## Local macOS app privacy
+
+For a native test build, run `make help-embed` and `npm run tauri -- build --bundles app --no-sign` from the repository root. See [local setup](local-setup.md) for prerequisites. The npm command remaps Rust paths for this checkout, the build output, Cargo registry sources and Cargo Git checkouts. It checks the newly written app before reporting success. Look for `app privacy: ok` and the executable SHA-256. Both commands require a complete scan report and independently compare its digest with the executable on disk.
+
+After copying the app, repeat the check on that exact copy. For the default output, run
+
+```sh
+make privacy-app APP=target/release/bundle/macos/900DB.app
+```
+
+The check reads the executable, property list and icon. It searches raw bytes for selected home, temporary, build and toolchain paths, local account and machine names and private project markers in UTF-8 and both UTF-16 byte orders. A match, missing or unexpected member, link, unreadable file or incomplete check fails the command. The scanner reports no matching text or local paths. Keep failed bundles and build logs private. Check the build environment and rebuild from clean sources before testing again.
+
+This check covers the local unsigned three-file app layout. Direct Cargo or Tauri CLI calls bypass the npm wrapper. Custom layouts can fail the check. It cannot certify compressed data, arbitrary secrets, extended attributes, signed packages or installers. Inspect metadata and every final distribution artifact separately. Passing this check does not authorize distribution.
+
 ## Local source archives
 
 From a reviewed Git checkout, create a local source tar and verify it in an empty directory. Use a new destination name and keep the output outside the checkout.

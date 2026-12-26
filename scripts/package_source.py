@@ -27,6 +27,8 @@ REQUIRED_FILES = {
     "index.html", "src/main.ts", "src/App.svelte", "vite.config.ts",
     "tsconfig.json", "svelte.config.js", "mkdocs.yml", "docs/README.md",
     ".gitignore", "scripts/verify-package-allowlist.sh", "scripts/package_source.py",
+    "scripts/tauri.mjs", "scripts/check_app_privacy.py",
+    "scripts/tests/tauri.test.mjs", "scripts/tests/test_app_privacy.py",
     "scripts/check_git_privacy.py", "scripts/scan-sensitive.py", "scripts/org-allowlist.txt",
     ".githooks/pre-commit", ".githooks/pre-push", ".githooks/commit-msg",
     "src-tauri/src/main.rs", "src-tauri/icons/icon.png",
