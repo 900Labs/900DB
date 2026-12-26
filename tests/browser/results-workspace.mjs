@@ -1715,6 +1715,56 @@ async function paletteCommand(page, label) {
   return page.getByRole("option", { name: new RegExp("^" + label) });
 }
 
+test("a damaged Browse page clears stale rows and reopening waits for an explicit read", async (t) => {
+  const page = await connectedPage(t);
+  const failure = "SQLite detected corruption. Check the database against a backup. [sqlite.corrupt]";
+  await page.evaluate((message) => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.pageRequests = [];
+    let opens = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "connect_sqlite") {
+        if (++opens === 1) throw new Error("sqlite open failed: " + message);
+        const result = await base(command, args);
+        result.session.session_id = "healthy";
+        return result;
+      }
+      if (command === "close_session") return;
+      if (command !== "browse_page") return base(command, args);
+      const index = args.request.page;
+      const session = args.sessionId;
+      window.pageRequests.push([session, index]);
+      if (session === "fixture" && index === 1) throw new Error("sqlite browse failed: " + message);
+      return {
+        ...(await base(command, args)),
+        columns: ["name"],
+        rows: [[{ kind: "text", value: session + " row" }]],
+        page: index,
+        truncated: session === "fixture",
+      };
+    };
+  }, failure);
+
+  const grid = await openGrid(page, "Browse");
+  await page.keyboard.press("Control+o");
+  await page.getByRole("alert").filter({ hasText: "sqlite open failed: " + failure }).waitFor();
+  assert.equal(await grid.getByRole("gridcell").first().innerText(), "fixture row");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  const browse = page.locator(".browse-panel");
+  await browse.getByRole("alert").filter({ hasText: "sqlite browse failed: " + failure }).waitFor();
+  assert.equal(await grid.count(), 0);
+  assert.equal(await browse.getByText(/No rows on this page|End of this browse result/).count(), 0);
+  await page.keyboard.press("Control+o");
+  await page.locator("textarea.sql").waitFor();
+  await settle(page);
+  assert.equal(await page.getByRole("alert").count(), 0);
+  const reads = () => page.evaluate(() => window.pageRequests);
+  assert.deepEqual(await reads(), [["fixture", 0], ["fixture", 1]]);
+  await openGrid(page, "Browse");
+  assert.equal(await grid.getByRole("gridcell").first().innerText(), "healthy row");
+  assert.deepEqual(await reads(), [["fixture", 0], ["fixture", 1], ["healthy", 0]]);
+});
+
 test("Browse toolbar, menu and palette share pager bounds and focus an enabled filter", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {
