@@ -29,7 +29,7 @@ This build lists table and view names from `sqlite_master` (excluding `sqlite_%`
 ## Query behavior
 
 - Read-only and read-write sessions set a 500 ms busy timeout. SQLite can wait briefly for another connection to release a lock. A short conflict can clear while the original operation is still running.
-- `sqlite3_interrupt()` through the driver interrupt handle for cancellation.
+- **Cancel** asks SQLite to interrupt an active operation through `sqlite3_interrupt()`. A statement can finish before the request takes effect.
 - Clear `SQLITE_BUSY`, `LOCKED`, `READONLY`, `CANTOPEN`, constraint, and interruption errors.
 - The timeout applies to SQLite lock waits. It sets no deadline for a query or the whole operation. SQLite can also report a lock conflict immediately. See [busy database recovery](../reference/troubleshooting.md).
 

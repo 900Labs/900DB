@@ -1709,6 +1709,71 @@ fn mutation_cancelled_during_prepare_never_steps_or_records_activity() {
 }
 
 #[test]
+fn sqlite_operation_controls_match_the_bundled_engine() {
+    const SQL: &str = "SELECT id FROM items WHERE id % 1024 = 0";
+    let controls: serde_json::Value =
+        serde_json::from_str(include_str!("data/sqlite-operation-controls.json")).unwrap();
+    assert_eq!(
+        controls,
+        serde_json::json!({
+            "sqlite_version": rusqlite::version(),
+            "manual_cancel": "best_effort",
+            "busy_timeout_ms": 500,
+            "statement_timeout_ms": null,
+        })
+    );
+    let busy_ms = controls["busy_timeout_ms"].as_u64().unwrap();
+    let (_dir, path) = fixture();
+    for mode in [SessionMode::ReadOnly, SessionMode::WriteEnabled] {
+        let app = Db900App::with_hooks(Arc::new(|_| None), Arc::new(|_| true));
+        let session = open_session(&app, &path);
+        if mode == SessionMode::WriteEnabled {
+            app.request_change_session(&session).unwrap();
+        }
+        assert_mode(&app, &session, mode);
+        app.inspect_test_connection(&session, |conn, _| {
+            let actual: u32 = conn
+                .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(u64::from(actual), busy_ms);
+        });
+
+        // Pause inside the VM scan, with no competing connection. Cancel one
+        // preview, then let the same SQL run past the lock wait on its own.
+        install_sqlite_pause(&app, &session, 1000);
+        for (id, cancel) in [(1, true), (2, false)] {
+            app.review_statement_with_preview(&session, SQL, Some(id))
+                .unwrap();
+            let (pause, entered, release) = pause_gate();
+            let result = thread::scope(|scope| {
+                let worker = scope
+                    .spawn(|| with_pause(pause, || app.start_preview(&session, SQL, Some(id))));
+                entered.recv_timeout(DEADLINE).expect("SQLite scan started");
+                if cancel {
+                    app.cancel_matching(&session, Some(id)).unwrap();
+                } else {
+                    thread::sleep(Duration::from_millis(busy_ms + 50));
+                }
+                release.send(()).unwrap();
+                worker.join().unwrap()
+            });
+            if cancel {
+                let error = result.unwrap_err().to_string();
+                assert!(error.ends_with("[sqlite.interrupt]"), "{error}");
+            } else {
+                let page = result.unwrap();
+                assert_item_ids(&page.rows, 1024..=1024);
+                assert!(page.next_token.is_none());
+            }
+        }
+        let reused = app
+            .start_query(&session, "SELECT id FROM items WHERE id=1")
+            .unwrap();
+        assert_item_ids(&reused.rows, 1..=1);
+    }
+}
+
+#[test]
 fn rollback_lock_preserves_preview_outcomes_and_requires_an_explicit_retry() {
     const SQL: &str = "SELECT id FROM items WHERE id >= 923 ORDER BY id";
     const LOCKED: &str = "sqlite execute failed: The database is busy. \

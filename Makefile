@@ -74,6 +74,7 @@ boundary-public:
 	./scripts/verify-package-allowlist.sh
 	./scripts/check-public-truth-status.sh
 	python3 ./scripts/check-documented-commands.py
+	python3 ./scripts/check-sqlite-capabilities.py
 	$(MAKE) test-boundary
 	@echo "boundary-public: all gates green"
 

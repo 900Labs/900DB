@@ -63,6 +63,12 @@ SELECT i FROM seq;
 
 Choose a disposable destination with known contents. After accepting the save dialog, press `Mod+.` while rows are streaming. On interruption, verify the previous bytes, sibling files and temporary file cleanup. On success, check all one million rows. Run `SELECT 43` in the same session. Repeat with larger limits if the work completed too soon. Measure the time to the visible request separately from the time to the final result.
 
+## SQLite operation controls
+
+Run `python3 scripts/check-sqlite-capabilities.py` to compare the [operation controls table](../reference/capability-matrix.md#sqlite-operation-controls) with `src-tauri/tests/data/sqlite-operation-controls.json`. This check runs in `make boundary-public`. Its negative cases include an unsupported statement deadline.
+
+Run `cargo test --locked -p db900db-desktop --test app_concurrency sqlite_operation_controls_match_the_bundled_engine`. The test checks the linked SQLite version and the busy timeout in both session modes. It interrupts one read, then pauses the same scan for 550 ms without a competing connection. The scan must finish with the expected row and the session must remain usable. This distinguishes the lock wait from a 500 ms statement deadline. Review the execution path for other timers when updating the manifest.
+
 ## SQLite lock contention and recovery
 
 Run `cargo test --locked -p db900db-desktop --test app_concurrency --test app_mutation`. Each lock test uses an independent connection to a disposable database. Check the configured 500 ms busy timeout on both read-only and elevated connections. Do not treat it as an elapsed-time guarantee.

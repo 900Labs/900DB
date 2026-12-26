@@ -10,7 +10,7 @@ File → **Settings…** (or the command palette) opens a local-only dialog. Ope
 - **Storage:** "Drafts and Activity can contain SQL. Exports go to the folder you choose."
 - **Drafts:** "A saved draft reopens on startup without running."
 
-There is no theme, locale, low-resource, TLS, or connection-profile editor in this dialog.
+There is no theme, locale, low-resource, TLS, or connection-profile editor in this dialog. SQLite uses a fixed 500 ms busy timeout for lock waits. Settings has no statement timer. See [SQLite controls](capability-matrix.md#sqlite-operation-controls).
 
 ## Planned configuration
 

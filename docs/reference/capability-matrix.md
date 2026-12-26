@@ -15,7 +15,7 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Native SQL workbench | MVP | MVP | Dev builds | N/A |
 | Blank query / Clear result | MVP | MVP | Dev builds (one workspace; Mod+W alias) | MVP |
 | Typed find/aggregation workbench | N/A | N/A | N/A | MVP |
-| Operation cancel/timeout | MVP | MVP, best-effort control path | Dev builds | MVP, bounded cursor/maxTime |
+| Operation controls | MVP | MVP, best-effort control path | [SQLite controls](#sqlite-operation-controls) | MVP, bounded cursor/maxTime |
 | Explicit transaction UI | MVP | MVP with implicit-commit warnings | MVP | Post |
 | Gated user-authored writes | MVP after safety gate | MVP after safety gate | Dev builds (reviewed flow; see below) | Post |
 | DDL/native schema operation | MVP after preview/confirm | MVP after preview/confirm | Dev builds (reviewed flow; see below) | Restricted in MVP |
@@ -28,6 +28,24 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Import | Post | Post | Post | Post |
 | Backup/restore | Future, engine-native | Future, engine-native | Future, SQLite API | Future, engine-native |
 
+## SQLite operation controls
+
+SQLite development builds use bundled SQLite 3.55.0.
+
+| Control | SQLite development build |
+|---|---|
+| Manual cancellation | Best effort |
+| Busy timeout | 500 ms for lock waits |
+| Automatic statement deadline | None |
+
+A query can keep running after 500 ms. The busy timeout limits the time SQLite spends sleeping while it retries a lock. SQLite can also report a lock conflict immediately.
+
+Press **Cancel** (`Mod+.`) to ask 900DB to stop a Query, Browse page, export or reviewed write. Wait for the result. A lock error can still occur, and a write can commit before cancellation takes effect. Check the affected rows before retrying. See [SQLite lock recovery](troubleshooting.md).
+
+These three controls are checked against a manifest and native tests. Other rows still need that comparison before release.
+
+## SQLite workspace
+
 The rows below are shell features of the SQLite development build. They are not evidence that PostgreSQL, MySQL, or MongoDB run in this tree.
 
 | Shell feature | Status in this tree |
@@ -39,8 +57,6 @@ The rows below are shell features of the SQLite development build. They are not 
 | Local activity history + clear | Dev builds (up to 100 saved entries, including terminal Query outcomes). |
 | Settings dialog | Dev builds (activity count/cap/clear, local-storage sentence, draft sentence). |
 | Draft restore on startup | Dev builds (never auto-run). |
-
-At release time this page will be generated or checked against a committed machine-readable capability manifest and the engine fixture results. Today, disabled commands have reasons. Planned commands are hidden.
 
 The installed in-app offline help (Help menu → **Open local help**, `F1`) opens the embedded offline documentation package in a separate window (`make help-embed`). When the package is not embedded the command is disabled with the reason "Help package is not installed."
 

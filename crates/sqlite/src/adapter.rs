@@ -139,9 +139,8 @@ impl SqliteAdapter {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
     }
 
-    // Allow brief contention, but keep the synchronous reviewed-write path
-    // from inheriting the driver's five-second wait. This limits SQLite's
-    // busy sleeps, not the total duration of a statement.
+    // Bound SQLite's busy sleeps for both session modes. A statement
+    // can keep running after the busy timeout if it has no lock conflict.
     fn open_session(path: &str, flags: OpenFlags) -> Result<Connection, ContractError> {
         reject_uri_query(path)?;
         let conn = Connection::open_with_flags(path, flags).map_err(error::normalize)?;

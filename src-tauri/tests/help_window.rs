@@ -70,6 +70,8 @@ fn bundled_section_links_work_only_on_eligible_help_origins() {
     for origin in HELP_ALLOWED_ORIGINS {
         for page in [
             "/help/user-guide/browse-data/#filter-rows",
+            "/help/reference/capability-matrix/#sqlite-operation-controls",
+            "/help/reference/capability-matrix/index.html#sqlite-operation-controls",
             "/help/reference/troubleshooting/index.html#missing-draft-or-activity-history",
             "/help/index.html#section_2",
         ] {

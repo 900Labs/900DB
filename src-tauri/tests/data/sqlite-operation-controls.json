@@ -1,0 +1,6 @@
+{
+  "sqlite_version": "3.55.0",
+  "manual_cancel": "best_effort",
+  "busy_timeout_ms": 500,
+  "statement_timeout_ms": null
+}

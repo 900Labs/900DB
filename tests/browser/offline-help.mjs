@@ -60,6 +60,25 @@ test("offline help renders every page and searches the local index", async (t) =
     const rect = document.getElementById("filter-rows")?.getBoundingClientRect();
     return rect && rect.top >= 0 && rect.bottom <= window.innerHeight;
   });
+  // Check both the engine matrix and the cross-page links in embedded help.
+  for (const [path, name] of [
+    ["reference/configuration", "SQLite controls"],
+    ["development/test-strategy", "operation controls table"],
+    ["reference/capability-matrix", "SQLite controls"],
+  ]) {
+    await page.goto(origin + "/" + path + "/");
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.waitForURL(origin + "/reference/capability-matrix/#sqlite-operation-controls");
+    await page.locator("h2#sqlite-operation-controls").waitFor();
+  }
+  const table = page.getByRole("table").filter({ hasText: "Automatic statement deadline" });
+  assert.deepEqual(await table.locator("tbody tr").evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.cells, (cell) => cell.textContent.trim()))
+  ), [
+    ["Manual cancellation", "Best effort"],
+    ["Busy timeout", "500 ms for lock waits"],
+    ["Automatic statement deadline", "None"],
+  ]);
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });
