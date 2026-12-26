@@ -77,6 +77,19 @@ Use a fresh disposable profile with a known saved draft for each action. Close t
 
 Induce a save failure in disposable workspace storage. Check that the warning focuses **Keep editing**, that cancel preserves the entire edit, and that shortening an oversized draft allows a new request to succeed. Test explicit discard separately. Reopen after each completed action and compare the editor with the saved bytes. Check Activity and the source database for unintended execution. Chromium exercises the decision UI with a simulated native request. It cannot verify the AppKit callbacks.
 
+#### Check the macOS app bundle
+
+In a clean checkout, run `make help-embed` and `npm run tauri -- build --bundles app --no-sign` after installing the build dependencies. Use the resulting release-mode bundle only for local testing. Launch a new instance with a disposable home. Before editing, verify that the running executable matches the staged bundle and that its open workspace database is inside that home.
+
+1. Open a synthetic SQLite file through the native picker. Check that the session is read-only and the editor shows the saved draft without results.
+2. Enter different text and read it back from the editor. For a rapid trial, confirm the workspace still holds the old text immediately before pressing the window’s Close button or choosing **Quit** from the macOS application menu. Record the time from the edit to the action and to process exit. Repeat with a completed autosave as a control.
+3. For a failed save, verify that **Keep editing** has focus. Confirm it preserves the full text, then shorten an oversized edit and try again. In a separate trial, discard the edit and check that the previous saved text remains.
+4. After the process exits, inspect the saved draft. Relaunch the same bundle with the same disposable home. Verify that it starts disconnected. Reopen the sample and compare the editor with the expected text and stored UTF-8 bytes. Check that no results appeared, Activity stayed empty and the sample file is byte-identical.
+
+Keep test bundles private. The compiled executable can contain absolute source paths from the Cargo registry. When testing a build with compiler path remapping, scan the new bundle separately and repeat the rapid Close and Quit trials against its executable. See the [release privacy checks](releases.md#repository-privacy).
+
+An orderly Close or Quit does not establish recovery after a crash, forced exit or system shutdown. Test distribution signing and installation separately.
+
 ## SQLite schema discovery
 
 Run `cargo test --locked -p db900db-desktop --test app_discovery` with the bundled engine. Check the last permitted entry and one more for objects and columns. Include multibyte names and declared types at 256 and 257 UTF-8 bytes. Check that `sqliteSales` is visible and `sqlite_sequence` is absent.
