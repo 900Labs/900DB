@@ -6,9 +6,9 @@
 
 File → **Settings…** (or the command palette) opens a local-only dialog. Opening it does not connect and does not check for updates. Three sections:
 
-- **Activity:** count of saved entries, the sentence "Activity keeps up to 100 entries locally.", and **Clear all activity…**
+- **Activity:** count of saved entries, the 100-entry limit and **Clear all activity…**. Clearing Activity keeps your draft.
 - **Storage:** "Drafts and Activity can contain SQL. Exports go to the folder you choose."
-- **Drafts:** "A saved draft reopens on startup without running."
+- **Drafts:** the shared draft, automatic restore without execution and when unsaved edits can be lost. See [SQLite workspace limits](capability-matrix.md#sqlite-workspace).
 
 There is no theme, locale, low-resource, TLS, or connection-profile editor in this dialog. SQLite uses a fixed 500 ms busy timeout for lock waits. Settings has no statement timer. See [SQLite controls](capability-matrix.md#sqlite-operation-controls).
 

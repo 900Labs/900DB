@@ -123,7 +123,7 @@
       {:else}
         <p>Entries kept locally: {entryCount}.</p>
       {/if}
-      <p>Activity keeps up to 100 entries locally.</p>
+      <p>Activity keeps the last 100 saved entries. Clearing Activity keeps your draft.</p>
       {#if confirmClear}
         <p class="confirm" role="alert">
           Clear all activity?
@@ -144,7 +144,7 @@
 
     <section aria-label="Drafts">
       <h4>Drafts</h4>
-      <p>A saved draft reopens on startup without running.</p>
+      <p>One draft is shared across databases. The last saved text reopens without running. Edits over 64 KiB or edits still waiting to save can be lost when you quit.</p>
     </section>
 
     <div class="actions">

@@ -217,12 +217,12 @@ describe("Settings dialog: ARIA + honest content, nothing fake", () => {
     expect(labels).toEqual(["Activity", "Storage", "Drafts"]);
 
     expect(el.textContent).toContain("Entries kept locally: 2.");
-    expect(el.textContent).toContain("Activity keeps up to 100 entries locally.");
+    expect(el.textContent).toContain("Activity keeps the last 100 saved entries. Clearing Activity keeps your draft.");
     expect(el.textContent).toContain(
       "Drafts and Activity can contain SQL. Exports go to the folder you choose.",
     );
     expect(el.textContent).toContain(
-      "A saved draft reopens on startup without running.",
+      "One draft is shared across databases. The last saved text reopens without running. Edits over 64 KiB or edits still waiting to save can be lost when you quit.",
     );
     expect(ipc.listHistory).toHaveBeenCalledWith(100);
   });

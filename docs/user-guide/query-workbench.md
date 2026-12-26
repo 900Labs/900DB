@@ -33,7 +33,7 @@ Safe mode and confirmations reduce mistakes. Database permissions remain the aut
 
 This build has one query workspace, not a stack of tabs.
 
-- **Blank query** (Query menu, `Mod+T`, and `Mod+W`) blanks the editor, clears the result, and saves the empty draft immediately. If the editor has text, they ask **Discard the current query draft?** first. **Discard** proceeds. **Cancel** or `Escape` leaves the editor, result, and stored draft unchanged.
+- **Blank query** (Query menu, `Mod+T`, and `Mod+W`) blanks the editor, clears the result and requests an immediate save of the empty draft. If the editor has text, they ask **Discard the current query draft?** first. **Discard** proceeds. **Cancel** or `Escape` leaves the editor, result, and stored draft unchanged.
 - **Clear result** (Query menu and palette) clears the grid and its status messages. The editor text and the stored draft stay. It is enabled only while a result exists; otherwise the reason is "Run a query first."
 - Both actions stop further preview requests and discard pending replies. Use **Cancel** to request that SQLite interrupt a running statement.
 
@@ -43,7 +43,11 @@ None of these run SQL or write activity history. They work without a connection 
 
 History is local and user-controlled. Drafts and history can contain the exact SQL you typed, including secrets in that text. A restart may restore a draft, always marked **not executed**. Reconnect never replays a query. See [local state recovery](../reference/troubleshooting.md#missing-draft-or-activity-history) if your draft or Activity history is missing.
 
-In this build the draft is saved a short moment after you stop typing and is restored as plain, editable text. Results stay empty. A draft larger than 64 KiB shows "Draft not saved: too large." If the local store is unavailable, the draft lives in memory for the session. See [Activity and history](activity-history.md).
+One draft is shared across all database files in the [SQLite workspace](../reference/capability-matrix.md#sqlite-workspace). On startup the editor loads the last saved text when you connect. Results stay empty. Check the active database before you press **Run**.
+
+The app waits about 500 ms after typing stops before attempting a save. Quitting during that delay can lose the last edit. A draft over 65,536 UTF-8 bytes shows "Draft not saved: too large." The editor keeps the full text. The previous saved draft stays on disk.
+
+Storage failures can also leave an older draft in place without a warning, even after **Blank query**. Keep a separate copy of important SQL before quitting. Clearing [Activity](activity-history.md) leaves the draft alone.
 
 ## Copying values
 

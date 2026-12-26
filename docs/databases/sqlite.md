@@ -12,7 +12,7 @@ The development tests open a file created with SQLite 3.35.5, check Browse and Q
 - Browse loads up to 100 rows or an estimated 512 KiB per page with a bound equality filter, column sort, and unstable offset paging. No `COUNT(*)`.
 - Query runs one statement. Reads pull up to 100 rows or an estimated 512 KiB per batch. The [preview limits](../reference/capability-matrix.md#sqlite-result-limits) are 1,000 rows or an estimated 8 MiB. Writes go through classification and two confirms.
 - Export reruns the current Query editor SQL as CSV or NDJSON beyond the preview limits. [SQLite export details](../reference/capability-matrix.md#sqlite-export) cover unsupported scopes, value mapping and per-cell limits. [Export safeguards](../user-guide/exports.md) protect open databases and workspace storage.
-- Saved drafts reopen without running. [Activity](../user-guide/activity-history.md) keeps up to 100 entries locally.
+- The [local workspace](../reference/capability-matrix.md#sqlite-workspace) shares one saved draft and up to 100 [Activity](../user-guide/activity-history.md) entries across files. The draft reopens without running.
 
 `:memory:` sessions and extension loading are not offered in this build.
 

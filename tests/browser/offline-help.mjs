@@ -163,6 +163,28 @@ test("offline help renders every page and searches the local index", async (t) =
   assert.deepEqual(JSON.parse(output[1]), [
     { kind: "null" }, { kind: "text", value: "" }, { kind: "text", value: "=2+2" },
   ]);
+  for (const [path, name] of [
+    ["reference/configuration", "SQLite workspace limits"],
+    ["user-guide/settings", "SQLite workspace"],
+    ["user-guide/activity-history", "SQLite workspace"],
+    ["user-guide/query-workbench", "SQLite workspace"],
+    ["development/test-strategy", "workspace claims"],
+    ["databases/sqlite", "local workspace"],
+  ]) {
+    await page.goto(origin + "/" + path + "/");
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.waitForURL(origin + "/reference/capability-matrix/#sqlite-workspace");
+    await page.locator("h2#sqlite-workspace").waitFor();
+  }
+  const workspace = page.getByRole("table").filter({ hasText: "Shell feature" });
+  assert.deepEqual(await workspace.locator("tbody tr").evaluateAll((rows) =>
+    rows.slice(-3).map((row) => Array.from(row.cells, (cell) => cell.textContent.trim()))
+  ), [
+    ["Local activity history + clear", "Dev builds keep up to 100 saved entries, newest first. Clearing Activity keeps the draft."],
+    ["Settings dialog", "Dev builds show the saved Activity count, clear action and local storage details."],
+    ["Draft restore on startup", "Dev builds restore one saved draft of up to 64 KiB as text. It never runs automatically."],
+  ]);
+  await page.getByText("A failed save can leave the previous draft in place.", { exact: false }).waitFor();
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });

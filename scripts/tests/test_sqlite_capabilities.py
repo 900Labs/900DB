@@ -15,16 +15,19 @@ MANIFEST = (ROOT / "src-tauri/tests/data/sqlite-operation-controls.json").read_t
 LIMITS = (ROOT / "src-tauri/tests/data/sqlite-result-limits.json").read_text(encoding="utf-8")
 EXPORT = (ROOT / "src-tauri/tests/data/sqlite-export.json").read_text(encoding="utf-8")
 DISCOVERY = (ROOT / "src-tauri/tests/data/sqlite-discovery.json").read_text(encoding="utf-8")
+WORKSPACE = (ROOT / "src-tauri/tests/data/sqlite-workspace.json").read_text(encoding="utf-8")
 CONTROLS = json.loads(MANIFEST)
 
 
 class SQLiteCapabilityTests(unittest.TestCase):
-    def check(self, docs=DOCS, manifest=MANIFEST, limits=LIMITS, export=EXPORT, discovery=DISCOVERY):
+    def check(self, docs=DOCS, manifest=MANIFEST, limits=LIMITS, export=EXPORT, discovery=DISCOVERY, workspace=WORKSPACE):
         with tempfile.TemporaryDirectory() as tmp:
             matrix = Path(tmp) / "matrix.md"
             data = Path(tmp) / "controls.json"
             results = Path(tmp) / "limits.json"
             properties = Path(tmp) / "export.json"
+            storage = Path(tmp) / "workspace.json"
+            storage.write_text(workspace, encoding="utf-8")
             navigator = Path(tmp) / "discovery.json"
             navigator.write_text(discovery, encoding="utf-8")
             properties.write_text(export, encoding="utf-8")
@@ -33,13 +36,58 @@ class SQLiteCapabilityTests(unittest.TestCase):
             results.write_text(limits, encoding="utf-8")
             return subprocess.run(
                 [sys.executable, CHECK, "--docs", matrix, "--manifest", data,
-                 "--limits", results, "--export", properties, "--discovery", navigator],
+                 "--limits", results, "--export", properties, "--discovery", navigator, "--workspace", storage],
                 capture_output=True, text=True, timeout=10,
             )
 
     def test_published_tables_match_the_manifests(self):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_workspace_rejects_false_claims_even_with_matching_manifest(self):
+        data = json.loads(WORKSPACE)
+        for old, new, changes in (
+            ("100 saved entries", "101 saved entries", {"history_entries": 101}),
+            ("newest first", "oldest first", {"history_order": "oldest_first"}),
+            ("Clearing Activity keeps", "Clearing Activity deletes", {"clear_preserves_draft": False}),
+            ("one saved draft", "two saved drafts", {"draft_slots": 2}),
+            ("64 KiB as text", "128 KiB as text", {"draft_max_bytes": 131072}),
+            ("never runs automatically", "always runs automatically", {"restore_executes": True}),
+        ):
+            with self.subTest(field=old):
+                self.assertIn(old, DOCS)
+                claimed = DOCS.replace(old, new)
+                self.assertEqual(self.check(claimed).returncode, 1)
+                self.assertEqual(self.check(claimed, workspace=json.dumps(data | changes)).returncode, 1)
+
+    def test_workspace_requires_unambiguous_table_and_best_effort_note(self):
+        for old, new in (
+            ("## SQLite workspace", "## SQLite workspace\n\n## SQLite workspace"),
+            ("| Shell feature |", "| Future feature |"),
+            ("show the saved Activity count", "show a cloud count"),
+            ("Saving is best effort.", "Saving is guaranteed."),
+            ("shared across SQLite files", "stored per file"),
+            ("| Draft restore on startup |", "| Draft restore on startup | Disabled |\n| Draft restore on startup |"),
+            ("| Settings dialog |", "| More drafts | Unlimited |\n| Settings dialog |"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, DOCS)
+                self.assertEqual(self.check(DOCS.replace(old, new)).returncode, 1)
+        self.assertEqual(self.check(DOCS + "\n| Local activity history + clear | Unlimited |").returncode, 1)
+
+    def test_workspace_requires_the_exact_typed_manifest(self):
+        data = json.loads(WORKSPACE)
+        for invalid in (
+            "[]", "{}", WORKSPACE.replace("{", '{"draft_slots": 1,', 1),
+            json.dumps(dict(data, sqlite_version="0.0.0")),
+            json.dumps(dict(data, restore_executes=0)),
+            json.dumps(dict(data, draft_slots=True)),
+            json.dumps(dict(data, history_entries=100.0)),
+            json.dumps(dict(data, draft_max_bytes=65537)),
+            json.dumps(dict(data, per_file=False)),
+        ):
+            with self.subTest(manifest=invalid):
+                self.assertEqual(self.check(workspace=invalid).returncode, 1)
 
     def test_busy_wait_is_not_a_statement_deadline(self):
         ms = CONTROLS["busy_timeout_ms"]

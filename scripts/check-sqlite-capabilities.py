@@ -10,6 +10,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_HEADER = "| Capability | PostgreSQL | MySQL | SQLite | MongoDB |\n|---|---:|---:|---:|---:|"
+WORKSPACE = "## SQLite workspace"
+WORKSPACE_HEADER = "| Shell feature | Status in this tree |\n|---|---|"
+WORKSPACE_NOTE = (
+    "Activity and the draft are shared across SQLite files in one local workspace. "
+    "Saving is best effort. A failed save can leave the previous draft in place."
+)
 DISCOVERY = "## SQLite schema discovery"
 DISCOVERY_CELLS = {
     "Lazy object discovery": "Dev builds ([Navigator limits](#sqlite-schema-discovery))",
@@ -122,7 +128,41 @@ def export_table(manifest, version):
     )
 
 
-def check(manifest, limits, export, discovery, docs):
+def check_workspace(manifest, version, blocks, headings, labels):
+    data = verified_manifest(manifest, {
+        "sqlite_version": version,
+        "history_entries": 100,
+        "history_order": "newest_first",
+        "clear_preserves_draft": True,
+        "draft_slots": 1,
+        "draft_max_bytes": 64 * 1024,
+        "restore_executes": False,
+    }, "workspace")
+    expected = [
+        f"| Local activity history + clear | Dev builds keep up to {data['history_entries']} saved entries, "
+        "newest first. Clearing Activity keeps the draft. |",
+        "| Settings dialog | Dev builds show the saved Activity count, clear action and local storage details. |",
+        "| Draft restore on startup | Dev builds restore one saved draft of up to "
+        f"{data['draft_max_bytes'] // 1024} KiB as text. It never runs automatically. |",
+    ]
+    tables = [block for block in blocks if block.startswith(WORKSPACE_HEADER + "\n")]
+    if WORKSPACE not in blocks or headings.count(WORKSPACE.casefold()) != 1 or len(tables) != 1:
+        raise ValueError("expected one SQLite workspace section and shell feature table")
+    table = tables[0]
+    start = blocks.index(table)
+    if start != blocks.index(WORKSPACE) + 2 or blocks[start + 1:start + 2] != [WORKSPACE_NOTE]:
+        raise ValueError("SQLite workspace table or persistence qualification is missing")
+    rows = table.splitlines()[2:]
+    for row in expected:
+        label = row.split("|")[1].strip().casefold()
+        if row not in rows or labels.count(label) != 1:
+            raise ValueError(f"missing, repeated or unsupported SQLite workspace claim for {label}")
+    for row in rows:
+        if row.count("|") != 3 or (row not in expected and re.search(r"\b(?:activity|history|drafts?)\b", row, re.I)):
+            raise ValueError("ambiguous SQLite workspace row or additional persistence claim")
+
+
+def check(manifest, limits, export, discovery, workspace, docs):
     data = json.loads(manifest, object_pairs_hook=unique_fields)
     fields = {"sqlite_version", "manual_cancel", "busy_timeout_ms", "statement_timeout_ms"}
     if not isinstance(data, dict) or set(data) != fields:
@@ -222,6 +262,7 @@ def check(manifest, limits, export, discovery, docs):
     if claims != ["Operation controls", "Manual cancellation", "Busy timeout", "Automatic statement deadline"]:
         raise ValueError("unexpected or repeated SQLite operation claim")
     folded = [" ".join(label.casefold().split()) for label in labels]
+    check_workspace(workspace, version, blocks, headings, folded)
     for scope, links, checked in (("discovery", DISCOVERY_CELLS, navigator), ("export", EXPORT_CELLS, table)):
         properties = [line.split("|")[1].strip() for line in checked.splitlines()[2:]]
         for label in [*links, *properties]:
@@ -240,6 +281,7 @@ def main():
     parser.add_argument("--limits", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-result-limits.json")
     parser.add_argument("--export", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-export.json")
     parser.add_argument("--discovery", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-discovery.json")
+    parser.add_argument("--workspace", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-workspace.json")
     args = parser.parse_args()
     try:
         check(
@@ -247,13 +289,14 @@ def main():
             args.limits.read_text(encoding="utf-8"),
             args.export.read_text(encoding="utf-8"),
             args.discovery.read_text(encoding="utf-8"),
+            args.workspace.read_text(encoding="utf-8"),
             args.docs.read_text(encoding="utf-8"),
         )
     except OSError:
         sys.exit("check-sqlite-capabilities.py: cannot read a manifest or capability matrix")
     except ValueError as exc:
         sys.exit(f"check-sqlite-capabilities.py: {exc}")
-    print("check-sqlite-capabilities.py: ok - SQLite version, discovery, operation controls, result limits and export")
+    print("check-sqlite-capabilities.py: ok - SQLite version, discovery, controls, results, export and workspace")
 
 
 if __name__ == "__main__":

@@ -53,9 +53,11 @@ After a failed request, releasing the lock does not run the SQL again. Once the 
 
 ### Draft not saved: too large
 
-A query draft larger than 64 KiB is refused with "Draft not saved: too large." The editor text stays. It is not silently truncated.
+A query draft larger than 64 KiB is refused with "Draft not saved: too large." The editor keeps all the text. Shorten it to 65,536 UTF-8 bytes or less and allow time for another save. The previous saved draft can return on restart.
 
 ### Missing draft or Activity history
+
+Check [Settings](../user-guide/settings.md) for the number of saved entries. One workspace shares a single draft and the latest 100 saved Activity entries across databases. Clearing Activity keeps the draft. Quitting during the 500 ms typing delay or a storage failure can leave recent edits unsaved. A storage failure can also leave a blanked draft on disk. Keep a separate copy of important SQL.
 
 900DB keeps your draft, preferences and Activity history in its own local database. If that database is damaged or its migration history has gaps, 900DB preserves the old files in the app data directory under `recovery/` and starts with an empty workspace. This process leaves the SQLite database you opened alone.
 

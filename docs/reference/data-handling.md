@@ -6,7 +6,7 @@ This page describes the intended storage and retention boundary.
 |---|---|---|---|
 | Password/token/passphrase | OS credential store | Until profile/credential removal | Renderer state, logs, profile export, support bundle |
 | Connection metadata | OS app-data directory | Until profile removal | Public diagnostics without explicit redaction |
-| Query drafts | Local workspace | Recoverable, user-controlled | Telemetry or automatic upload |
+| Query drafts | Local workspace | One draft shared across database files. A successful blank replaces it with empty text. Clearing Activity leaves it intact. | Telemetry or automatic upload |
 | Query history | Local app data directory | The SQLite workspace keeps up to 100 Activity entries. The exact SQL can be saved even if an accepted Query preview fails or is cancelled. Backup and recovery copies can retain earlier SQL after you clear Activity. | Support bundle |
 | Result window | Bounded memory | Session/eviction | Logs, crash upload, automatic persistence |
 | Export | User-selected filesystem path | User-controlled | Any 900 Labs service |

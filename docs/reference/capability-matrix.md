@@ -94,9 +94,11 @@ The rows below are shell features of the SQLite development build. They are not 
 | Command palette (`Mod+K`) | Dev builds over the SQLite shell. |
 | Target-specific context menus | Dev builds on navigator objects and result cells. |
 | Session mode toggle + elevation/leave | Dev builds, SQLite only. |
-| Local activity history + clear | Dev builds (up to 100 saved entries, including terminal Query outcomes). |
-| Settings dialog | Dev builds (activity count/cap/clear, local-storage sentence, draft sentence). |
-| Draft restore on startup | Dev builds (never auto-run). |
+| Local activity history + clear | Dev builds keep up to 100 saved entries, newest first. Clearing Activity keeps the draft. |
+| Settings dialog | Dev builds show the saved Activity count, clear action and local storage details. |
+| Draft restore on startup | Dev builds restore one saved draft of up to 64 KiB as text. It never runs automatically. |
+
+Activity and the draft are shared across SQLite files in one local workspace. Saving is best effort. A failed save can leave the previous draft in place.
 
 The installed in-app offline help (Help menu → **Open local help**, `F1`) opens the embedded offline documentation package in a separate window (`make help-embed`). When the package is not embedded the command is disabled with the reason "Help package is not installed."
 

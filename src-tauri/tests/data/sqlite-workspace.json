@@ -1,0 +1,9 @@
+{
+  "sqlite_version": "3.55.0",
+  "history_entries": 100,
+  "history_order": "newest_first",
+  "clear_preserves_draft": true,
+  "draft_slots": 1,
+  "draft_max_bytes": 65536,
+  "restore_executes": false
+}

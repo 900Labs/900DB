@@ -1181,6 +1181,63 @@ test("Filtered Browse blocks grid export and its shortcut without exporting the 
   assert.equal(calls[0].sql, sql);
 });
 
+test("Settings and Activity share saved history while the restored draft stays untouched", async (t) => {
+  const page = await connectedPage(t);
+  const editor = page.locator("textarea.sql");
+  const original = await editor.inputValue();
+  const notice = page.getByText("Draft restored. It has not been run.", { exact: true });
+  await notice.waitFor();
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    let cleared = false;
+    window.workspaceCalls = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "list_history") {
+        if (args.limit !== 100) throw new Error("unexpected history limit");
+        if (cleared) return [];
+        return Array.from({ length: 100 }, (_, i) => ({
+          sql: "SELECT " + (101 - i), kind: "read", outcome: "succeeded", executed_at: 1,
+        }));
+      }
+      if (["save_draft", "start_query", "review_statement", "clear_history"].includes(command)) {
+        window.workspaceCalls.push(command);
+      }
+      if (command === "clear_history") {
+        cleared = true;
+        return;
+      }
+      return base(command, args);
+    };
+  });
+
+  await page.locator(".activity-toggle").click();
+  const panel = page.getByRole("region", { name: "Activity" });
+  await panel.getByText("SELECT 101", { exact: true }).waitFor();
+  const rows = panel.locator(".sql");
+  assert.deepEqual(await rows.allTextContents(), Array.from({ length: 100 }, (_, i) => "SELECT " + (101 - i)));
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("combobox", { name: /Search commands/ });
+  await search.fill("Settings");
+  await search.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByText("Entries kept locally: 100.").waitFor();
+  await dialog.getByText(/One draft is shared across databases/).waitFor();
+  await dialog.getByText(/Clearing Activity keeps your draft/).waitFor();
+  const clear = dialog.getByRole("button", { name: "Clear all activity…" });
+  await clear.click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(await page.evaluate(() => window.workspaceCalls), []);
+  await clear.click();
+  await dialog.getByRole("button", { name: "Clear", exact: true }).click();
+  await dialog.getByText("Entries kept locally: 0.").waitFor();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await panel.getByText("No activity yet.").waitFor();
+  assert.equal(await editor.inputValue(), original);
+  assert.ok(await notice.isVisible());
+  assert.equal(await page.evaluate(() => window.starts), 0);
+  assert.deepEqual(await page.evaluate(() => window.workspaceCalls), ["clear_history"]);
+});
+
 test("restored-draft notice follows editing and export outcomes", async (t) => {
   const page = await connectedPage(t);
   const notice = page.getByText("Draft restored. It has not been run.", { exact: true });

@@ -25,9 +25,9 @@ If SQLite interrupts a write, Activity shows `cancelled`. If the write commits d
 
 ## Bounds and control
 
-- The list keeps the **most recent 100 entries** locally. Adding a new entry and evicting the oldest happen in the same transaction.
+- The list shows the **100 most recent saved entries**, newest first. All databases in one [SQLite workspace](../reference/capability-matrix.md#sqlite-workspace) share this list. After 101 successful saves, entries 101 through 2 remain. Adding an entry and removing the oldest happen in one transaction.
 - Activity and the Settings entry count refresh when opened, when a Query operation finishes, when a Browse page loads or when history is cleared. No background polling runs.
-- **Clear** (`activity.clear_history`) is reachable from the panel's Clear button, the Settings dialog's Clear-all button, the Query menu, and the command palette. The panel and Settings buttons ask for inline confirmation first. `Escape` or Cancel keeps the entries. The Query menu and palette entries clear immediately with a transient status message. Clearing removes the local list and keeps earlier Query previews and Browse reads out of it without interrupting them or changing database content.
+- **Clear** (`activity.clear_history`) is reachable from the panel's Clear button, the Settings dialog's Clear-all button, the Query menu, and the command palette. The panel and Settings buttons ask for inline confirmation first. `Escape` or Cancel keeps the entries. The Query menu and palette entries clear immediately with a transient status message. A successful clear removes the saved list across restarts. It leaves the draft and database content alone. Earlier Query previews and Browse reads can finish without reappearing. [Recovery copies](../reference/data-handling.md) can retain older SQL.
 - History is best effort. A failure to save an entry leaves the database operation unaffected. If the local metadata store could not be opened, the panel reports that Activity is unavailable.
 
 See [Settings](settings.md) for the same clear action with the live entry count, and [Query workbench](query-workbench.md) for how drafts restore without ever executing.

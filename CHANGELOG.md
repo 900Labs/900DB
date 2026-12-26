@@ -32,6 +32,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- SQLite Settings and offline help explain which Activity entries and draft edits survive a restart, what clearing removes and when unsaved text can be lost.
 - SQLite now warns when the navigator omits names or declared types, even when no names fit. Browse flags incomplete column choices. Expanding a view preserves its kind. The offline guide explains the schema limits.
 - Keyboard navigation in the schema tree now distinguishes dots in table names from dots in column names.
 - SQLite export help explains which SQL runs, how CSV and NDJSON represent values and when an export can exceed the preview. Oversized TEXT and BLOB errors now suggest selecting a smaller value.

@@ -84,7 +84,7 @@ Activity records the SQLite outcome for each attempted write. An interruption re
 
 ## Local storage
 
-The app metadata database is separate from every user database. In this tree it stores preferences, a single query draft, and a capped executed-statement history. Atomic writes, migrations, corruption recovery, backup-before-migration, and downgrade behavior are tested. It does not store connection profiles.
+The app metadata database is separate from every user database. In this tree it stores preferences, a single query draft, and a capped executed-statement history. Atomic writes, migrations, corruption recovery, backup-before-migration, and downgrade behavior are tested. It does not store connection profiles. The draft and the last 100 saved Activity entries belong to the workspace across database connections. The renderer waits 500 ms after an edit before requesting a draft save. The native store refuses drafts over 65,536 UTF-8 bytes and keeps the previous text. History eviction and append share a transaction. Clearing history does not alter the draft.
 
 When SQLite companion files exist, startup inspects a temporary copy first. This lets SQLite process any pending journal or WAL without changing the original files during the check. For a corrupt store or an invalid migration sequence, the core closes its handles and preserves the metadata database and its companion files under a shared name in `recovery/` before creating a fresh store. A newer schema still blocks a downgrade. See [local state recovery](../reference/troubleshooting.md#missing-draft-or-activity-history).
 

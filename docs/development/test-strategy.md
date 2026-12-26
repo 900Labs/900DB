@@ -63,6 +63,14 @@ SELECT i FROM seq;
 
 Choose a disposable destination with known contents. After accepting the save dialog, press `Mod+.` while rows are streaming. On interruption, verify the previous bytes, sibling files and temporary file cleanup. On success, check all one million rows. Run `SELECT 43` in the same session. Repeat with larger limits if the work completed too soon. Measure the time to the visible request separately from the time to the final result.
 
+## SQLite workspace persistence
+
+Run `cargo test --locked -p db900db-desktop --test app_workspace` on synthetic SQLite files. Compare the saved rows and ordering before and after reopening the app core. Include 100 and 101 successful entries, clear, a separate draft, 65,536 and 65,537 UTF-8 bytes and failed writes to workspace storage.
+
+Run `python3 scripts/check-sqlite-capabilities.py` to compare the [workspace claims](../reference/capability-matrix.md#sqlite-workspace) with `src-tauri/tests/data/sqlite-workspace.json`. This check runs in `make boundary-public`.
+
+For a desktop check use a disposable app profile. Restart between steps. Compare Activity and the Settings count to the saved entries. Confirm that clearing Activity leaves the draft and that **Blank query** leaves Activity alone. Check an oversized edit and a failed save against the last committed draft. Verify that startup opens no connection, restored SQL stays editable, no result appears and no new entry is created until an explicit run. Use only disposable data for failure injection.
+
 ## SQLite schema discovery
 
 Run `cargo test --locked -p db900db-desktop --test app_discovery` with the bundled engine. Check the last permitted entry and one more for objects and columns. Include multibyte names and declared types at 256 and 257 UTF-8 bytes. Check that `sqliteSales` is visible and `sqlite_sequence` is absent.
