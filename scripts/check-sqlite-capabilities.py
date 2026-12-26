@@ -10,6 +10,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_HEADER = "| Capability | PostgreSQL | MySQL | SQLite | MongoDB |\n|---|---:|---:|---:|---:|"
+DISCOVERY = "## SQLite schema discovery"
+DISCOVERY_CELLS = {
+    "Lazy object discovery": "Dev builds ([Navigator limits](#sqlite-schema-discovery))",
+    "Structure/native definition inspection":
+        "Dev builds ([Column metadata](#sqlite-schema-discovery)), native definitions planned",
+}
 EXPORT = "## SQLite export"
 EXPORT_CELLS = {
     "CSV and typed NDJSON export": "Dev builds ([Export scope and formats](#sqlite-export))",
@@ -55,11 +61,41 @@ def result_table(manifest, version):
     return "\n".join(table)
 
 
-def export_table(manifest, version):
-    # Only the combinations exercised by the SQLite fixtures can be published.
-    # Require exact JSON types because False == 0 and True == 1 in Python.
+def verified_manifest(manifest, expected, scope):
+    # Require the combinations exercised by the fixtures, including exact JSON
+    # types because False == 0 and True == 1 in Python.
     data = json.loads(manifest, object_pairs_hook=unique_fields)
-    expected = {
+    if data != expected or any(type(data[key]) is not type(value) for key, value in expected.items()):
+        raise ValueError(f"SQLite {scope} manifest differs from the verified capabilities")
+    return data
+
+
+def discovery_table(manifest, version):
+    data = verified_manifest(manifest, {
+        "sqlite_version": version,
+        "schema": "main",
+        "object_limit": 10000,
+        "column_limit": 1024,
+        "name_max_bytes": 256,
+        "declared_type_max_bytes": 256,
+        "reserved_prefix": "sqlite_",
+        "columns_on_demand": True,
+    }, "discovery")
+
+    return (
+        "| Navigator metadata | SQLite development build |\n"
+        "|---|---|\n"
+        f"| Objects | First {data['object_limit']:,} tables and views in {data['schema']}, ordered by name |\n"
+        f"| Reserved names | Exclude the literal prefix `{data['reserved_prefix']}` regardless of ASCII case |\n"
+        f"| Columns | First {data['column_limit']:,} per object, loaded on demand |\n"
+        f"| Object and column names | Nonempty, up to {data['name_max_bytes']} UTF-8 bytes |\n"
+        f"| Declared types | Up to {data['declared_type_max_bytes']} UTF-8 bytes, longer types hidden |\n"
+        "| Incomplete metadata | Warn even when all names are omitted |"
+    )
+
+
+def export_table(manifest, version):
+    data = verified_manifest(manifest, {
         "sqlite_version": version,
         "source": "query_editor",
         "preview_limited": False,
@@ -72,9 +108,7 @@ def export_table(manifest, version):
         "invalid_utf8_text": "opaque",
         "max_text_bytes": 64 * 1024,
         "max_blob_bytes": 64 * 1024,
-    }
-    if data != expected or any(type(data[key]) is not type(value) for key, value in expected.items()):
-        raise ValueError("SQLite export manifest differs from the verified scope, formats or cell limits")
+    }, "export")
 
     return (
         "| Export property | SQLite development build |\n"
@@ -88,7 +122,7 @@ def export_table(manifest, version):
     )
 
 
-def check(manifest, limits, export, docs):
+def check(manifest, limits, export, discovery, docs):
     data = json.loads(manifest, object_pairs_hook=unique_fields)
     fields = {"sqlite_version", "manual_cancel", "busy_timeout_ms", "statement_timeout_ms"}
     if not isinstance(data, dict) or set(data) != fields:
@@ -105,7 +139,7 @@ def check(manifest, limits, export, docs):
     # Require the fixed Markdown layout so a moved column or extra claim fails closed.
     blocks = re.split(r"\n[ \t]*\n", docs.strip())
     matrices = [block for block in blocks if block.startswith(ENGINE_HEADER + "\n")]
-    headings = [line.strip().casefold() for line in docs.splitlines()]
+    headings = [" ".join(line.casefold().split()).rstrip("#").rstrip() for line in docs.splitlines()]
     if len(matrices) != 1 or CONTROLS not in blocks or headings.count(CONTROLS.casefold()) != 1:
         raise ValueError("expected one engine matrix and one SQLite operation controls section")
     rows = [line.removeprefix("|").removesuffix("|").split("|") for line in matrices[0].splitlines()[2:]]
@@ -117,6 +151,28 @@ def check(manifest, limits, export, docs):
 
     if any(re.search(r"cancel|timeout|deadline", row[3], re.I) for row in rows):
         raise ValueError("put SQLite operation claims in the dedicated controls table")
+
+    if any(cells.get(label) != cell for label, cell in DISCOVERY_CELLS.items()):
+        raise ValueError("the SQLite discovery cells must link to the checked Navigator metadata")
+    for row in rows:
+        if row[0].strip() not in DISCOVERY_CELLS and re.search(
+            r"\b(?:discovery|navigator|metadata|native definitions?|declared types?|reserved names?|"
+            r"(?:object|column|schema) limits?|reserved prefix|all schemas)\b"
+            r"|\d\s*(?:objects?|columns?|tables?|views?)\b", f"{row[0]} {row[3]}", re.I,
+        ):
+            raise ValueError("put SQLite discovery claims in the dedicated Navigator table")
+    if DISCOVERY not in blocks or headings.count(DISCOVERY.casefold()) != 1:
+        raise ValueError("expected one SQLite schema discovery section")
+    start = blocks.index(DISCOVERY) + 1
+    navigator = discovery_table(discovery, version)
+    expected = [
+        navigator,
+        "The object and column limits apply before the name length checks. "
+        "Skipped names leave gaps. Hiding a type keeps the column visible.",
+    ]
+    end = start + len(expected)
+    if blocks[start:end] != expected or (end < len(blocks) and not blocks[end].startswith("## ")):
+        raise ValueError("SQLite discovery scope, limits or visibility differ from the verified claims")
 
     start = blocks.index(CONTROLS) + 1
     expected = [
@@ -165,11 +221,12 @@ def check(manifest, limits, export, docs):
     claims = [label for label in labels if re.search(r"cancel|timeout|deadline|operation controls", label, re.I)]
     if claims != ["Operation controls", "Manual cancellation", "Busy timeout", "Automatic statement deadline"]:
         raise ValueError("unexpected or repeated SQLite operation claim")
-    folded = [label.casefold() for label in labels]
-    export_labels = [line.split("|")[1].strip() for line in table.splitlines()[2:]]
-    for label in [*EXPORT_CELLS, *export_labels]:
-        if folded.count(label.casefold()) != 1:
-            raise ValueError(f"missing or repeated SQLite export claim for {label}")
+    folded = [" ".join(label.casefold().split()) for label in labels]
+    for scope, links, checked in (("discovery", DISCOVERY_CELLS, navigator), ("export", EXPORT_CELLS, table)):
+        properties = [line.split("|")[1].strip() for line in checked.splitlines()[2:]]
+        for label in [*links, *properties]:
+            if folded.count(label.casefold()) != 1:
+                raise ValueError(f"missing or repeated SQLite {scope} claim for {label}")
     required = list(RESULT_CELLS) + [title for _, title, _, _ in RESULTS]
     for label in required:
         if folded.count(label.casefold()) != 1:
@@ -182,19 +239,21 @@ def main():
     parser.add_argument("--manifest", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-operation-controls.json")
     parser.add_argument("--limits", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-result-limits.json")
     parser.add_argument("--export", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-export.json")
+    parser.add_argument("--discovery", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-discovery.json")
     args = parser.parse_args()
     try:
         check(
             args.manifest.read_text(encoding="utf-8"),
             args.limits.read_text(encoding="utf-8"),
             args.export.read_text(encoding="utf-8"),
+            args.discovery.read_text(encoding="utf-8"),
             args.docs.read_text(encoding="utf-8"),
         )
     except OSError:
         sys.exit("check-sqlite-capabilities.py: cannot read a manifest or capability matrix")
     except ValueError as exc:
         sys.exit(f"check-sqlite-capabilities.py: {exc}")
-    print("check-sqlite-capabilities.py: ok - SQLite version, operation controls, result limits and export")
+    print("check-sqlite-capabilities.py: ok - SQLite version, discovery, operation controls, result limits and export")
 
 
 if __name__ == "__main__":

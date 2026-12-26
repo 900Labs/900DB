@@ -297,6 +297,163 @@ impl SqliteAdapter {
     }
 }
 
+// Both the list and the on-demand kind lookup use the same main-schema
+// visibility rule. The underscore in SQLite's reserved prefix is literal.
+const MAIN_OBJECTS: &str = "SELECT name, type FROM main.sqlite_master \
+    WHERE type IN ('table','view') AND substr(name, 1, 7) COLLATE NOCASE != 'sqlite_'";
+
+#[derive(Clone, Copy)]
+struct TreeLimits {
+    entries: usize,
+    text_bytes: usize,
+}
+
+// Inspect borrowed UTF-8 before allocating a copy for the desktop.
+fn metadata_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str, ContractError> {
+    row.get_ref(index)
+        .map_err(error::normalize)?
+        .as_str_or_null()
+        .map(Option::unwrap_or_default)
+        .map_err(|_| error::query_error("SQLite metadata could not be decoded.", "sqlite.metadata"))
+}
+
+fn object_kind(row: &rusqlite::Row<'_>) -> Result<ObjectKind, ContractError> {
+    match metadata_text(row, 1)? {
+        "view" => Ok(ObjectKind::View),
+        _ => Ok(ObjectKind::Table),
+    }
+}
+
+impl SqliteAdapter {
+    /// Read at most one extra candidate to detect a partial list. The limit
+    /// applies before filtering empty and oversized names.
+    pub fn discover_for_tree(
+        conn: &Connection,
+        entries: usize,
+        text_bytes: usize,
+    ) -> Result<(Vec<DatabaseObject>, bool), ContractError> {
+        Self::read_objects(
+            conn,
+            Some(TreeLimits {
+                entries,
+                text_bytes,
+            }),
+        )
+    }
+
+    fn read_objects(
+        conn: &Connection,
+        limits: Option<TreeLimits>,
+    ) -> Result<(Vec<DatabaseObject>, bool), ContractError> {
+        let sql = format!("{MAIN_OBJECTS} ORDER BY name LIMIT ?1");
+        let mut stmt = conn.prepare(&sql).map_err(error::normalize)?;
+        // SQLite uses a negative LIMIT for the full connector list.
+        let limit = limits
+            .and_then(|l| i64::try_from(l.entries.saturating_add(1)).ok())
+            .unwrap_or(-1);
+        let mut rows = stmt.query([limit]).map_err(error::normalize)?;
+        let mut objects = Vec::new();
+        let mut truncated = false;
+        let mut seen = 0;
+        while let Some(row) = rows.next().map_err(error::normalize)? {
+            if limits.is_some_and(|l| seen == l.entries) {
+                truncated = true;
+                break;
+            }
+            seen += 1;
+            let name = metadata_text(row, 0)?;
+            if limits.is_some_and(|l| name.is_empty() || name.len() > l.text_bytes) {
+                truncated = true;
+                continue;
+            }
+            objects.push(DatabaseObject {
+                name: name.to_owned(),
+                kind: object_kind(row)?,
+                schema: Some("main".to_string()),
+            });
+        }
+        Ok((objects, truncated))
+    }
+
+    /// Resolve the kind from the current catalog, then fetch metadata only
+    /// for the selected table or view. The boolean reports any omissions.
+    pub fn describe_for_tree(
+        conn: &Connection,
+        name: &str,
+        entries: usize,
+        text_bytes: usize,
+    ) -> Result<(ObjectDescriptor, bool), ContractError> {
+        let sql = format!("{MAIN_OBJECTS} AND name = ?1");
+        // Keep this cursor open through table_xinfo so kind and columns
+        // come from the same SQLite read transaction during concurrent DDL.
+        let mut stmt = conn.prepare(&sql).map_err(error::normalize)?;
+        let mut rows = stmt.query([name]).map_err(error::normalize)?;
+        let row = rows.next().map_err(error::normalize)?.ok_or_else(|| {
+            error::query_error(
+                "Table or view unavailable. Refresh the object list.",
+                "sqlite.object_unavailable",
+            )
+        })?;
+        let object = DatabaseObject {
+            name: name.to_owned(),
+            kind: object_kind(row)?,
+            schema: Some("main".to_string()),
+        };
+        Self::read_columns(
+            conn,
+            object,
+            Some(TreeLimits {
+                entries,
+                text_bytes,
+            }),
+        )
+    }
+
+    fn read_columns(
+        conn: &Connection,
+        object: DatabaseObject,
+        limits: Option<TreeLimits>,
+    ) -> Result<(ObjectDescriptor, bool), ContractError> {
+        // PRAGMA does not accept a bind parameter for the table name.
+        let sql = format!(
+            "PRAGMA main.table_xinfo({})",
+            quote_identifier(&object.name)
+        );
+        let mut stmt = conn.prepare(&sql).map_err(error::normalize)?;
+        let mut columns = Vec::new();
+        let mut rows = stmt.query([]).map_err(error::normalize)?;
+        let mut truncated = false;
+        let mut seen = 0;
+        while let Some(row) = rows.next().map_err(error::normalize)? {
+            if limits.is_some_and(|l| seen == l.entries) {
+                truncated = true;
+                break;
+            }
+            seen += 1;
+            // table_xinfo: cid, name, type, notnull, dflt_value, pk, hidden.
+            let name = metadata_text(row, 1)?;
+            if limits.is_some_and(|l| name.is_empty() || name.len() > l.text_bytes) {
+                truncated = true;
+                continue;
+            }
+            let mut declared_type = metadata_text(row, 2)?;
+            if limits.is_some_and(|l| declared_type.len() > l.text_bytes) {
+                truncated = true;
+                declared_type = "";
+            }
+            let notnull: i64 = row.get(3).unwrap_or(0);
+            let pk: i64 = row.get(5).unwrap_or(0);
+            columns.push(ColumnDescriptor {
+                name: name.to_owned(),
+                declared_type: declared_type.to_owned(),
+                nullable: notnull == 0,
+                primary_key: pk > 0,
+            });
+        }
+        Ok((ObjectDescriptor { object, columns }, truncated))
+    }
+}
+
 impl EngineAdapter for SqliteAdapter {
     type Profile = SqliteProfile;
     type Connection = Connection;
@@ -315,30 +472,7 @@ impl EngineAdapter for SqliteAdapter {
     }
 
     fn discover(&self, conn: &Self::Connection) -> Result<Vec<DatabaseObject>, ContractError> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT name, type \
-                 FROM sqlite_master \
-                 WHERE type IN ('table','view') AND substr(name, 1, 7) COLLATE NOCASE != 'sqlite_' \
-                 ORDER BY name",
-            )
-            .map_err(error::normalize)?;
-        let mut out = Vec::new();
-        let mut rows = stmt.query([]).map_err(error::normalize)?;
-        while let Some(row) = rows.next().map_err(error::normalize)? {
-            let name: String = row.get(0).map_err(error::normalize)?;
-            let kind: String = row.get(1).map_err(error::normalize)?;
-            let kind = match kind.as_str() {
-                "view" => ObjectKind::View,
-                _ => ObjectKind::Table,
-            };
-            out.push(DatabaseObject {
-                name,
-                kind,
-                schema: Some("main".to_string()),
-            });
-        }
-        Ok(out)
+        Self::read_objects(conn, None).map(|(objects, _)| objects)
     }
 
     fn describe(
@@ -346,33 +480,7 @@ impl EngineAdapter for SqliteAdapter {
         conn: &Self::Connection,
         object: &DatabaseObject,
     ) -> Result<ObjectDescriptor, ContractError> {
-        // PRAGMA does not accept a bind parameter for the table name, so the
-        // engine-supplied name is quoted segment-by-segment (never raw-interpolated).
-        let sql = format!("PRAGMA table_xinfo({})", quote_identifier(&object.name));
-        let mut stmt = conn.prepare(&sql).map_err(error::normalize)?;
-        let mut columns = Vec::new();
-        let mut rows = stmt.query([]).map_err(error::normalize)?;
-        while let Some(row) = rows.next().map_err(error::normalize)? {
-            // table_xinfo columns: cid, name, type, notnull, dflt_value, pk.
-            let name: String = row.get(1).map_err(error::normalize)?;
-            let declared_type: String = row
-                .get::<_, Option<String>>(2)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let notnull: i64 = row.get(3).unwrap_or(0);
-            let pk: i64 = row.get(5).unwrap_or(0);
-            columns.push(ColumnDescriptor {
-                name,
-                declared_type,
-                nullable: notnull == 0,
-                primary_key: pk > 0,
-            });
-        }
-        Ok(ObjectDescriptor {
-            object: object.clone(),
-            columns,
-        })
+        Self::read_columns(conn, object.clone(), None).map(|(descriptor, _)| descriptor)
     }
 
     fn execute(

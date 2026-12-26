@@ -601,6 +601,137 @@ for (const timing of ["between pulls", "during a pull"]) {
   });
 }
 
+test("Schema distinguishes all names hidden from an empty database across refreshes", async (t) => {
+  const page = await connectedPage(t, false);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    let discovery = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "discover") return base(command, args);
+      if (++discovery === 2) throw new Error("Refresh unavailable");
+      return { objects: [], truncated: discovery === 1 };
+    };
+  });
+
+  await page.keyboard.press("Control+o");
+  const schema = page.locator(".sidebar");
+  const warning = schema.getByRole("status").filter({ hasText: "Some tables or views are hidden." });
+  const empty = schema.getByText("No tables or views found.");
+  await warning.waitFor();
+  assert.match(await warning.innerText(), /10,000 names.*256 bytes/s);
+  assert.equal(await empty.count(), 0);
+  assert.equal(await schema.getByRole("treeitem").count(), 0);
+  await (await menu(page, "Database")).getByText("Refresh metadata").click();
+  await schema.getByRole("alert").waitFor();
+  assert.ok(await warning.isVisible(), "keep the prior warning when refresh fails");
+  await (await menu(page, "Database")).getByText("Refresh metadata").click();
+  await empty.waitFor();
+  assert.equal(await warning.count(), 0);
+  assert.equal(await schema.getByRole("alert").count(), 0);
+});
+
+test("Schema and Browse disclose partial columns without hiding result data", async (t) => {
+  const page = await connectedPage(t, false);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    const view = { name: "sqliteSales", kind: "view", columns: [] };
+    const kept = { name: "amount", type_affinity: "" };
+    const longName = "é".repeat(129);
+    let partial = true;
+    window.lookups = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "discover") {
+        partial = window.lookups === 0;
+        return { objects: [view], truncated: partial };
+      }
+      if (command === "describe_object") {
+        window.lookups++;
+        return { ...view, column_metadata_truncated: partial, columns: partial ? [] : [kept] };
+      }
+      if (command === "browse_page") {
+        return {
+          ...(await base(command, args)),
+          object_name: view.name,
+          columns: [partial ? longName : kept.name],
+          rows: [[{ kind: "text", value: partial ? "original" : "refreshed" }]],
+        };
+      }
+      return base(command, args);
+    };
+  });
+  await page.keyboard.press("Control+o");
+  const schema = page.locator(".sidebar");
+  const view = schema.getByRole("treeitem").first();
+  await view.waitFor();
+  assert.equal(await page.evaluate(() => window.lookups), 0);
+  await view.press("ArrowRight");
+  const hidden = schema.getByRole("status").filter({ hasText: "Some columns or types are hidden." });
+  await hidden.waitFor();
+  assert.match(await hidden.innerText(), /1,024 columns.*256 bytes/s);
+  assert.equal(await schema.getByRole("treeitem").count(), 1);
+  assert.equal(await schema.getByRole("status").count(), 2);
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Browse view: sqliteSales" }).waitFor();
+  await page.getByRole("gridcell", { name: "original" }).waitFor();
+  assert.equal(await page.evaluate(() => window.lookups), 1, "reuse the expanded description");
+  const notice = page.getByRole("status").filter({ hasText: "Filter and sort may omit columns." });
+  await notice.waitFor();
+  const selectors = ["Filter column", "Sort column"].map((name) => page.getByRole("combobox", { name }));
+  for (const control of selectors) {
+    assert.equal(await control.getAttribute("aria-describedby"), await notice.getAttribute("id"));
+    assert.deepEqual(await control.locator("option").allTextContents(), ["(none)"]);
+  }
+
+  await (await menu(page, "Database")).getByText("Refresh metadata").click();
+  await hidden.waitFor({ state: "detached" });
+  assert.equal(await schema.getByRole("status").count(), 0);
+  await view.press("Enter");
+  await page.getByRole("gridcell", { name: "refreshed" }).waitFor();
+  assert.equal(await notice.count(), 0);
+  assert.equal(await page.evaluate(() => window.lookups), 2);
+  for (const control of selectors) {
+    assert.equal(await control.getAttribute("aria-describedby"), null);
+    assert.deepEqual(await control.locator("option").allTextContents(), ["(none)", "amount"]);
+  }
+});
+
+test("Schema keeps keyboard focus distinct when either identifier contains a dot", async (t) => {
+  const page = await connectedPage(t, false);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "discover") {
+        const objects = ["a", "a.b"].map((name) => ({ name, kind: "table", columns: [] }));
+        return { objects, truncated: false };
+      }
+      if (command === "describe_object") {
+        const column = { name: args.name === "a" ? "b.c" : "c", type_affinity: "TEXT" };
+        return { name: args.name, kind: "table", columns: [column] };
+      }
+      return base(command, args);
+    };
+  });
+
+  await page.keyboard.press("Control+o");
+  const objects = page.locator(".objects > li");
+  await objects.first().press("ArrowRight");
+  await objects.first().locator(".colname").waitFor();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowRight");
+  await objects.last().locator(".colname").waitFor();
+
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  const current = page.locator('[role="treeitem"][tabindex="0"]');
+  assert.equal(await current.count(), 1);
+  assert.equal(await page.locator("[role=treeitem]:focus > .colname").textContent(), "b.c");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator("[role=treeitem]:focus > .colname").textContent(), "c");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.locator("[role=treeitem]:focus .objname").textContent(), "a.b");
+});
+
 test("Browse can replace a pending description before a page starts", async (t) => {
   const page = await connectedPage(t);
   await page.evaluate(() => {

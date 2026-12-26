@@ -49,6 +49,11 @@
     return `${kind}:${name}`;
   }
 
+  function columnKey(parent: string, column: string): string {
+    // A dot can belong to either quoted identifier.
+    return itemKey("column", JSON.stringify([parent, column]));
+  }
+
   // Ordered list of currently-visible treeitem keys + the ObjectInfo they
   // resolve to (null for column leaves, which are not selectable).
   interface VisibleItem {
@@ -67,7 +72,7 @@
       out.push({ key: k, obj, isObject: true, parentName: null });
       if (expanded.has(obj.name)) {
         for (const col of obj.columns) {
-          const ck = itemKey("column", `${obj.name}.${col.name}`);
+          const ck = columnKey(obj.name, col.name);
           out.push({ key: ck, obj: null, isObject: false, parentName: obj.name });
         }
       }
@@ -197,6 +202,7 @@
       !ownsReply(sid, request) ||
       obj === undefined ||
       obj.columns.length > 0 ||
+      obj.column_metadata_truncated ||
       describing.has(name)
     )
       return;
@@ -205,7 +211,15 @@
     try {
       const detailed = await describeObject(sid, name);
       if (!ownsReply(sid, request)) return;
-      objects = objects.map((o) => (o.name === name ? { ...o, columns: detailed.columns } : o));
+      objects = objects.map((o) =>
+        o.name === name
+          ? {
+              ...o,
+              columns: detailed.columns,
+              column_metadata_truncated: detailed.column_metadata_truncated,
+            }
+          : o,
+      );
       onObjectsChange?.(objects);
     } catch (e) {
       if (ownsReply(sid, request)) columnErrors.set(name, toMessage(e));
@@ -348,10 +362,13 @@
   {#if loading}
     <p class="muted" role="status">{discovered ? "Refreshing schema…" : "Loading…"}</p>
   {/if}
+  {#if truncated}
+    <p class="limit" role="status">
+      Some tables or views are hidden. Schema checks the first 10,000 names and skips empty names
+      or names over 256 bytes.
+    </p>
+  {/if}
   {#if objects.length > 0}
-    {#if truncated}
-      <p class="muted" role="status">Object list truncated; expand only listed names.</p>
-    {/if}
     <ul class="objects" role="tree" aria-label="Database objects" onkeydown={onTreeKeydown}>
       {#each objects as obj (obj.name)}
         {@const objKey = itemKey(obj.kind, obj.name)}
@@ -388,6 +405,12 @@
             </button>
           </div>
           {#if expanded.has(obj.name)}
+            {#if obj.column_metadata_truncated}
+              <p class="limit" role="status">
+                Some columns or types are hidden. Schema checks the first 1,024 columns.
+                Empty names and names or types over 256 bytes are skipped.
+              </p>
+            {/if}
             <ul class="columns" role="group">
               {#if describing.has(obj.name)}
                 <li class="muted">Loading columns…</li>
@@ -399,7 +422,7 @@
                 </li>
               {/if}
               {#each obj.columns as col (col.name)}
-                {@const colKey = itemKey("column", `${obj.name}.${col.name}`)}
+                {@const colKey = columnKey(obj.name, col.name)}
                 <li
                   role="treeitem"
                   aria-selected="false"
@@ -415,7 +438,7 @@
         </li>
       {/each}
     </ul>
-  {:else if !loading && loadError === null}
+  {:else if !truncated && !loading && loadError === null}
     <p class="muted">
       {discovered ? "No tables or views found." : "Refresh metadata to load the schema."}
     </p>
@@ -450,6 +473,11 @@
   }
   .muted {
     color: #94a3b8;
+  }
+  .limit {
+    color: #fbbf24;
+    margin: 0.4rem 0;
+    font-size: 0.85rem;
   }
   .error {
     color: #fca5a5;

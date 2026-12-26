@@ -32,6 +32,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- SQLite now warns when the navigator omits names or declared types, even when no names fit. Browse flags incomplete column choices. Expanding a view preserves its kind. The offline guide explains the schema limits.
+- Keyboard navigation in the schema tree now distinguishes dots in table names from dots in column names.
 - SQLite export help explains which SQL runs, how CSV and NDJSON represent values and when an export can exceed the preview. Oversized TEXT and BLOB errors now suggest selecting a smaller value.
 - SQLite Browse and Query show how wide rows affect page and preview sizes. Offline help lists the row limits and estimated byte limits for pages, batches and previews.
 - The capability matrix now distinguishes manual SQLite cancellation from the 500 ms lock wait. There is no automatic statement deadline.

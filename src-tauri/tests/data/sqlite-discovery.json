@@ -1,0 +1,10 @@
+{
+  "sqlite_version": "3.55.0",
+  "schema": "main",
+  "object_limit": 10000,
+  "column_limit": 1024,
+  "name_max_bytes": 256,
+  "declared_type_max_bytes": 256,
+  "reserved_prefix": "sqlite_",
+  "columns_on_demand": true
+}

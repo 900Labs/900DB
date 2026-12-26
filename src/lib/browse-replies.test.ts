@@ -154,6 +154,28 @@ afterEach(() => {
 });
 
 describe("Browse page reply ownership", () => {
+  it("keeps usable filter and sort choices on a partial lazy description", async () => {
+    ipc.describeObject.mockResolvedValueOnce({
+      ...table("events", "value"),
+      column_metadata_truncated: true,
+    });
+    ipc.browsePage
+      .mockResolvedValueOnce(page("events", "first event"))
+      .mockResolvedValueOnce(page("labels", "fresh label"));
+    const { object } = mountPanel(table("events"));
+    await settle();
+    expect(text()).toContain("Filter and sort may omit columns.");
+    for (const name of ["Filter column", "Sort column"]) {
+      const options = document.querySelectorAll(`select[aria-label="${name}"] option`);
+      expect(Array.from(options, (el) => el.textContent)).toEqual(["(none)", "value"]);
+    }
+
+    object.current = table("labels", "value");
+    await settle();
+    expect(text()).not.toContain("Filter and sort may omit columns.");
+    expect(text()).toContain("fresh label");
+  });
+
   it.each(["success", "error"])(
     "drops a stale describe %s before it can start a page",
     async (outcome) => {
@@ -168,11 +190,13 @@ describe("Browse page reply ownership", () => {
       object.current = table("labels", "active_column");
       await settle();
       expect(ipc.browsePage).toHaveBeenCalledWith(sid, "labels", null, null, null, null, 0, expect.any(Number));
-      if (outcome === "success") old.resolve(table("events", "stale_column"));
-      else old.reject(new Error("stale describe failure"));
+      if (outcome === "success") {
+        old.resolve({ ...table("events", "stale_column"), column_metadata_truncated: true });
+      } else old.reject(new Error("stale describe failure"));
       await settle();
       expect(ipc.browsePage).toHaveBeenCalledTimes(1);
       expect(text()).not.toContain("stale_column");
+      expect(text()).not.toContain("Filter and sort may omit columns.");
       expect(alertText()).toBeNull();
       expect(panel.operationActive()).toBe(true);
 
@@ -358,12 +382,14 @@ describe("Schema reply ownership", () => {
       const { sidebar, publish } = mountSidebar();
       await settle();
       await sidebar.refreshMetadata();
-      if (outcome === "success") old.resolve(schema(table("obsolete_events")));
-      else old.reject(new Error("obsolete discovery failure"));
+      if (outcome === "success") {
+        old.resolve({ objects: [table("obsolete_events")], truncated: true });
+      } else old.reject(new Error("obsolete discovery failure"));
       await settle();
       expect(publish.mock.calls).toEqual([[fresh.objects]]);
       expect(text()).toContain("labels");
       expect(text()).not.toContain("obsolete_events");
+      expect(text()).not.toContain("Some tables or views are hidden.");
       expect(alertText()).toBeNull();
       expect(treeItem("labels").tabIndex).toBe(0);
     },
@@ -385,11 +411,13 @@ describe("Schema reply ownership", () => {
       await sidebar.refreshMetadata();
       await settle();
       expand("events");
-      if (outcome === "success") old.resolve(table("events", "stale_column"));
-      else old.reject(new Error("stale column failure"));
+      if (outcome === "success") {
+        old.resolve({ ...table("events", "stale_column"), column_metadata_truncated: true });
+      } else old.reject(new Error("stale column failure"));
       await settle();
       expect(text()).toContain("Loading columns…");
       expect(text()).not.toContain("stale_column");
+      expect(text()).not.toContain("Some columns or types are hidden.");
       expect(alertText()).toBeNull();
       expect(publish.mock.calls).toEqual([[initial.objects], [fresh.objects]]);
 

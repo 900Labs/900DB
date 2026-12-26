@@ -20,6 +20,12 @@ The browser is a bounded window into a database result, not a local copy of the 
 
 **Previous** is unavailable on the first page. **Next** is unavailable when there are no more rows. Wait for the current operation to finish before changing pages, applying settings, refreshing or resetting.
 
+## When a name is missing
+
+The **Schema** panel warns when it leaves out tables, views or column details. An empty list with this warning can still mean the database contains objects. The [SQLite navigator limits](../reference/capability-matrix.md#sqlite-schema-discovery) count names in UTF-8 bytes, so a name with accented letters can reach the limit sooner.
+
+**Filter** and **Sort** use the available column names. A blank type can mean a column has no declared type or its type was too long to show. The column can still be selected. To read a missing column whose name you know, use a quoted identifier in Query. Use **Refresh metadata** and reopen the object after a schema change.
+
 ## Filter rows
 
 In **Browse**, choose a column under **Filter**, enter a value in the `equals…` field and choose **Apply**. Browse shows page 1 of the rows where the column equals that value.

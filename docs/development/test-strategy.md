@@ -63,6 +63,14 @@ SELECT i FROM seq;
 
 Choose a disposable destination with known contents. After accepting the save dialog, press `Mod+.` while rows are streaming. On interruption, verify the previous bytes, sibling files and temporary file cleanup. On success, check all one million rows. Run `SELECT 43` in the same session. Repeat with larger limits if the work completed too soon. Measure the time to the visible request separately from the time to the final result.
 
+## SQLite schema discovery
+
+Run `cargo test --locked -p db900db-desktop --test app_discovery` with the bundled engine. Check the last permitted entry and one more for objects and columns. Include multibyte names and declared types at 256 and 257 UTF-8 bytes. Check that `sqliteSales` is visible and `sqlite_sequence` is absent.
+
+Run `python3 scripts/check-sqlite-capabilities.py` to compare the [schema discovery table](../reference/capability-matrix.md#sqlite-schema-discovery) with `src-tauri/tests/data/sqlite-discovery.json`. This check runs in `make boundary-public`.
+
+For a desktop check, open a disposable file containing only a table with a 257-byte name. Look for an incomplete list warning. Compare it with an empty file. In a separate file, expand a table with both ordinary and oversized column names. Open Browse and check the warning and the Filter and Sort choices. Read the omitted column by name in Query and verify the source values remain unchanged.
+
 ## SQLite operation controls
 
 Run `python3 scripts/check-sqlite-capabilities.py` to compare the [operation controls table](../reference/capability-matrix.md#sqlite-operation-controls) with `src-tauri/tests/data/sqlite-operation-controls.json`. This check runs in `make boundary-public`. Its negative cases include an unsupported statement deadline.

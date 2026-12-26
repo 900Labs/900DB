@@ -72,6 +72,8 @@ fn bundled_section_links_work_only_on_eligible_help_origins() {
             "/help/user-guide/browse-data/#filter-rows",
             "/help/reference/capability-matrix/#sqlite-operation-controls",
             "/help/reference/capability-matrix/index.html#sqlite-operation-controls",
+            "/help/reference/capability-matrix/#sqlite-schema-discovery",
+            "/help/reference/capability-matrix/index.html#sqlite-schema-discovery",
             "/help/reference/capability-matrix/#sqlite-result-limits",
             "/help/reference/capability-matrix/index.html#sqlite-result-limits",
             "/help/reference/capability-matrix/#sqlite-export",

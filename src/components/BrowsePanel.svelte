@@ -35,6 +35,7 @@
   } = $props();
 
   let columns = $state<ObjectInfo["columns"]>([]);
+  let partialColumns = $state(false);
   let rows = $state<DbValue[][]>([]);
   let resultColumns = $state<string[]>([]);
   let page = $state(0);
@@ -114,6 +115,7 @@
     const sid = sessionId;
     const target = object;
     columns = target.columns;
+    partialColumns = target.column_metadata_truncated === true;
     resetOptions();
     rows = [];
     resultColumns = [];
@@ -178,11 +180,12 @@
     columnError = null;
     requestId = null;
     try {
-      if (columns.length === 0) {
+      if (columns.length === 0 && !partialColumns) {
         try {
           const detailed = await describeObject(sid, name);
           if (!ownsReply()) return;
           columns = detailed.columns;
+          partialColumns = detailed.column_metadata_truncated === true;
         } catch (e) {
           if (!ownsReply()) return;
           // A browse page can still succeed because the adapter describes
@@ -279,10 +282,20 @@
     A page holds up to 100 rows or an estimated 512 KiB. Wide rows can fill a page sooner.
   </p>
 
+  {#if partialColumns}
+    <p class="banner" role="status" id="column-limit">
+      Column details are incomplete. Filter and sort may omit columns.
+    </p>
+  {/if}
   <div class="toolbar">
     <label>
       Filter
-      <select bind:this={filterSelect} bind:value={filterColumn} aria-label="Filter column">
+      <select
+        bind:this={filterSelect}
+        bind:value={filterColumn}
+        aria-label="Filter column"
+        aria-describedby={partialColumns ? "column-limit" : undefined}
+      >
         <option value="">(none)</option>
         {#each columns as col (col.name)}
           <option value={col.name}>{col.name}</option>
@@ -299,7 +312,12 @@
     />
     <label>
       Sort
-      <select bind:this={sortSelect} bind:value={sortColumn} aria-label="Sort column">
+      <select
+        bind:this={sortSelect}
+        bind:value={sortColumn}
+        aria-label="Sort column"
+        aria-describedby={partialColumns ? "column-limit" : undefined}
+      >
         <option value="">(none)</option>
         {#each columns as col (col.name)}
           <option value={col.name}>{col.name}</option>

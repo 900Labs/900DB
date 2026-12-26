@@ -247,6 +247,24 @@ pub struct ObjectInfo {
     pub kind: String,
     /// Columns in declaration order.
     pub columns: Vec<ColumnInfo>,
+    /// Some column names or declared types were omitted during description.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub column_metadata_truncated: bool,
+}
+
+impl From<DatabaseObject> for ObjectInfo {
+    fn from(object: DatabaseObject) -> Self {
+        Self {
+            name: object.name,
+            kind: match object.kind {
+                ObjectKind::Table => "table",
+                ObjectKind::View => "view",
+            }
+            .to_string(),
+            columns: Vec::new(),
+            column_metadata_truncated: false,
+        }
+    }
 }
 
 /// One column of a discovered object.
@@ -1021,39 +1039,19 @@ impl Db900App {
             OperationKind::Read,
             CancellationTarget::Legacy,
             |conn, _| {
-                let objects = SqliteAdapter
-                    .discover(conn)
-                    .map_err(|e| sqlite_error("discover", e))?;
-                let mut out = Vec::new();
-                let mut truncated = objects.len() > OBJECT_LIST_ABSOLUTE;
-                for obj in objects.into_iter().take(OBJECT_LIST_ABSOLUTE) {
-                    if obj.name.len() > OBJECT_NAME_MAX || obj.name.is_empty() {
-                        truncated = true;
-                        continue;
-                    }
-                    let kind = match obj.kind {
-                        ObjectKind::Table => "table",
-                        ObjectKind::View => "view",
-                    }
-                    .to_string();
-                    out.push(ObjectInfo {
-                        name: obj.name,
-                        kind,
-                        columns: Vec::new(),
-                    });
-                }
+                let (objects, truncated) =
+                    SqliteAdapter::discover_for_tree(conn, OBJECT_LIST_ABSOLUTE, OBJECT_NAME_MAX)
+                        .map_err(|e| sqlite_error("discover", e))?;
                 Ok(DiscoverResult {
-                    objects: out,
+                    objects: objects.into_iter().map(ObjectInfo::from).collect(),
                     truncated,
                 })
             },
         )
     }
 
-    /// Load columns for ONE already-listed object (lazy tree expand).
-    ///
-    /// Supervised on the metadata lane. The name is untrusted; it is bounded
-    /// and passed to the adapter's quoted `PRAGMA table_xinfo` path.
+    /// Load column metadata for one table or view on the metadata lane.
+    /// The adapter resolves the kind from main and quotes the name.
     pub fn describe_object(&self, session_id: &str, name: &str) -> Result<ObjectInfo, AppError> {
         if name.is_empty() || name.len() > OBJECT_NAME_MAX {
             return Err(AppError::new(
@@ -1061,35 +1059,30 @@ impl Db900App {
             ));
         }
         let entry = self.session_entry(session_id)?;
-        let name = name.to_string();
         self.run_supervised(
             &entry,
             OperationLane::Metadata,
             OperationKind::Read,
             CancellationTarget::Legacy,
             |conn, _| {
-                let obj = DatabaseObject {
-                    name: name.clone(),
-                    kind: ObjectKind::Table,
-                    schema: Some("main".to_string()),
-                };
-                let descriptor = SqliteAdapter
-                    .describe(conn, &obj)
-                    .map_err(|e| sqlite_error("describe", e))?;
-                let mut columns = Vec::new();
-                for col in descriptor.columns.into_iter().take(COLUMN_LIST_ABSOLUTE) {
-                    if col.name.len() > OBJECT_NAME_MAX {
-                        continue;
-                    }
-                    columns.push(ColumnInfo {
-                        name: col.name,
-                        type_affinity: col.declared_type,
-                    });
-                }
-                Ok(ObjectInfo {
+                let (descriptor, column_metadata_truncated) = SqliteAdapter::describe_for_tree(
+                    conn,
                     name,
-                    kind: "table".to_string(),
-                    columns,
+                    COLUMN_LIST_ABSOLUTE,
+                    OBJECT_NAME_MAX,
+                )
+                .map_err(|e| sqlite_error("describe", e))?;
+                Ok(ObjectInfo {
+                    columns: descriptor
+                        .columns
+                        .into_iter()
+                        .map(|col| ColumnInfo {
+                            name: col.name,
+                            type_affinity: col.declared_type,
+                        })
+                        .collect(),
+                    column_metadata_truncated,
+                    ..ObjectInfo::from(descriptor.object)
                 })
             },
         )
@@ -2848,7 +2841,7 @@ const ENGINE_SQLITE: &str = "sqlite";
 /// Hard ceiling on objects returned by one discover (names only). Extra
 /// objects are omitted and `truncated` is set.
 const OBJECT_LIST_ABSOLUTE: usize = 10_000;
-/// Hard ceiling on a single object/column name.
+/// UTF-8 byte limit for an object/column name or displayed declared type.
 const OBJECT_NAME_MAX: usize = 256;
 /// Hard ceiling on columns returned by one describe.
 const COLUMN_LIST_ABSOLUTE: usize = 1_024;

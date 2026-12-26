@@ -14,23 +14,26 @@ DOCS = (ROOT / "docs/reference/capability-matrix.md").read_text(encoding="utf-8"
 MANIFEST = (ROOT / "src-tauri/tests/data/sqlite-operation-controls.json").read_text(encoding="utf-8")
 LIMITS = (ROOT / "src-tauri/tests/data/sqlite-result-limits.json").read_text(encoding="utf-8")
 EXPORT = (ROOT / "src-tauri/tests/data/sqlite-export.json").read_text(encoding="utf-8")
+DISCOVERY = (ROOT / "src-tauri/tests/data/sqlite-discovery.json").read_text(encoding="utf-8")
 CONTROLS = json.loads(MANIFEST)
 
 
 class SQLiteCapabilityTests(unittest.TestCase):
-    def check(self, docs=DOCS, manifest=MANIFEST, limits=LIMITS, export=EXPORT):
+    def check(self, docs=DOCS, manifest=MANIFEST, limits=LIMITS, export=EXPORT, discovery=DISCOVERY):
         with tempfile.TemporaryDirectory() as tmp:
             matrix = Path(tmp) / "matrix.md"
             data = Path(tmp) / "controls.json"
             results = Path(tmp) / "limits.json"
             properties = Path(tmp) / "export.json"
+            navigator = Path(tmp) / "discovery.json"
+            navigator.write_text(discovery, encoding="utf-8")
             properties.write_text(export, encoding="utf-8")
             matrix.write_text(docs, encoding="utf-8")
             data.write_text(manifest, encoding="utf-8")
             results.write_text(limits, encoding="utf-8")
             return subprocess.run(
                 [sys.executable, CHECK, "--docs", matrix, "--manifest", data,
-                 "--limits", results, "--export", properties],
+                 "--limits", results, "--export", properties, "--discovery", navigator],
                 capture_output=True, text=True, timeout=10,
             )
 
@@ -64,6 +67,78 @@ class SQLiteCapabilityTests(unittest.TestCase):
             with self.subTest(old=old):
                 self.assertIn(old, DOCS)
                 self.assertEqual(self.check(DOCS.replace(old, new)).returncode, 1)
+
+    def test_rejects_unsupported_discovery_even_with_matching_manifest_changes(self):
+        data = json.loads(DISCOVERY)
+        for old, new, changes in (
+            ("views in main", "views in all schemas", {"schema": "all"}),
+            ("First 10,000", "First 10,001", {"object_limit": 10001}),
+            ("First 1,024", "First 1,025", {"column_limit": 1025}),
+            ("Nonempty, up to 256", "Nonempty, up to 257", {"name_max_bytes": 257}),
+            ("Up to 256 UTF-8 bytes, longer", "Up to 257 UTF-8 bytes, longer", {"declared_type_max_bytes": 257}),
+            ("literal prefix `sqlite_`", "pattern `sqlite_%`", {"reserved_prefix": "sqlite_%"}),
+            ("loaded on demand", "loaded on connect", {"columns_on_demand": False}),
+        ):
+            with self.subTest(changes=changes):
+                self.assertIn(old, DOCS)
+                claimed = DOCS.replace(old, new)
+                self.assertEqual(self.check(claimed).returncode, 1)
+                result = self.check(claimed, discovery=json.dumps(data | changes))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("discovery manifest", result.stderr)
+
+    def test_rejects_ambiguous_or_incomplete_discovery_claims(self):
+        for old, new in (
+            ("[Navigator limits](#sqlite-schema-discovery)", "All objects visible"),
+            ("[Column metadata](#sqlite-schema-discovery)", "[Columns](#sqlite-result-limits)"),
+            ("native definitions planned", "native definitions available"),
+            ("## SQLite schema discovery", ""),
+            ("## SQLite schema discovery", "## SQLite schema discovery\n\n## SQLite schema discovery"),
+            ("## SQLite schema discovery", "## SQLITE   Schema Discovery ##\n\n## SQLite schema discovery"),
+            ("tables and views", "tables, indexes and views"),
+            ("ordered by name", "ordered by creation date"),
+            ("regardless of ASCII case", "case-sensitive"),
+            ("Nonempty, up to", "Up to"),
+            ("UTF-8 bytes", "characters"),
+            ("longer types hidden", "longer types shortened"),
+            ("| Incomplete metadata | Warn even when all names are omitted |\n", ""),
+            ("apply before the name length checks", "apply after the name length checks"),
+            ("Skipped names leave gaps.", "Skipped names are replaced."),
+            ("Hiding a type keeps the column visible.", "Hiding a type removes the column."),
+            ("## SQLite operation controls", "All columns are always shown.\n\n## SQLite operation controls"),
+            ("| Import |", "|Navigator|MVP|MVP|No limits|MVP|\n| Import |"),
+            ("| Import |", "| Object limits | MVP | MVP | Unbounded | MVP |\n| Import |"),
+            ("| Import |", "| Scope | MVP | MVP | All schemas | MVP |\n| Import |"),
+            ("| Import |", "|Extra|MVP|MVP|50,000 objects|MVP|\n| Import |"),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, DOCS)
+                self.assertEqual(self.check(DOCS.replace(old, new)).returncode, 1)
+        for extra in (
+            "| columns | Unlimited |",
+            "| Reserved   names | All visible |",
+            "| Declared types | All visible |",
+            "| Lazy object discovery | MVP | MVP | All schemas | MVP |",
+            "| Structure/native definition inspection | MVP | MVP | All definitions | MVP |",
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.check(DOCS + "\n" + extra).returncode, 1)
+
+    def test_rejects_invalid_discovery_manifest(self):
+        data = json.loads(DISCOVERY)
+        for bad in (
+            "[]", "{}", DISCOVERY.replace("{", '{"object_limit": 1,', 1),
+            json.dumps(dict(data, sqlite_version="0.0.0")),
+            json.dumps(dict(data, unknown=True)),
+            json.dumps({key: value for key, value in data.items() if key != "schema"}),
+            json.dumps(dict(data, columns_on_demand=1)),
+            json.dumps(dict(data, object_limit=10000.0)),
+            json.dumps(dict(data, column_limit=1024.0)),
+            json.dumps(dict(data, name_max_bytes=256.0)),
+            json.dumps(dict(data, declared_type_max_bytes=256.0)),
+        ):
+            with self.subTest(discovery=bad):
+                self.assertEqual(self.check(discovery=bad).returncode, 1)
 
     def test_rejects_stale_or_ambiguous_result_claims(self):
         for old, new in (

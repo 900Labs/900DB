@@ -103,6 +103,30 @@ test("offline help renders every page and searches the local index", async (t) =
   ]);
   await page.getByText("Serialized JSON can be larger.", { exact: false }).waitFor();
   for (const [path, name] of [
+    ["reference/capability-matrix", "Navigator limits"],
+    ["reference/capability-matrix", "Column metadata"],
+    ["user-guide/browse-data", "SQLite navigator limits"],
+    ["development/test-strategy", "schema discovery table"],
+    ["databases/sqlite", "schema limits"],
+  ]) {
+    await page.goto(origin + "/" + path + "/");
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.waitForURL(origin + "/reference/capability-matrix/#sqlite-schema-discovery");
+    await page.locator("h2#sqlite-schema-discovery").waitFor();
+  }
+  const schema = page.getByRole("table").filter({ hasText: "Navigator metadata" });
+  assert.deepEqual(await schema.locator("tbody tr").evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.cells, (cell) => cell.textContent.trim()))
+  ), [
+    ["Objects", "First 10,000 tables and views in main, ordered by name"],
+    ["Reserved names", "Exclude the literal prefix sqlite_ regardless of ASCII case"],
+    ["Columns", "First 1,024 per object, loaded on demand"],
+    ["Object and column names", "Nonempty, up to 256 UTF-8 bytes"],
+    ["Declared types", "Up to 256 UTF-8 bytes, longer types hidden"],
+    ["Incomplete metadata", "Warn even when all names are omitted"],
+  ]);
+  await page.getByText("Hiding a type keeps the column visible.", { exact: false }).waitFor();
+  for (const [path, name] of [
     ["reference/capability-matrix", "Export scope and formats"],
     ["reference/capability-matrix", "Planned only"],
     ["user-guide/exports", "SQLite export limits"],

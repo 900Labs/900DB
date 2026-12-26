@@ -29,6 +29,7 @@ export interface ObjectInfo {
   name: string;
   kind: string; // "table" | "view"
   columns: ColumnInfo[];
+  column_metadata_truncated?: boolean;
 }
 
 export interface ExportSummary {

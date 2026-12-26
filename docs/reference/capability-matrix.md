@@ -9,8 +9,8 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Direct connection / open file | MVP | MVP | Dev builds (native open dialog) | MVP |
 | Verified TLS/client certificate | MVP | MVP | N/A | MVP |
 | SSH tunnel | Post | Post | N/A | Post |
-| Lazy object discovery | MVP | MVP | Dev builds (user tables and views on connect, columns on expand) | MVP |
-| Structure/native definition inspection | MVP | MVP | Dev builds (tables/views/columns) | MVP where authoritative |
+| Lazy object discovery | MVP | MVP | Dev builds ([Navigator limits](#sqlite-schema-discovery)) | MVP |
+| Structure/native definition inspection | MVP | MVP | Dev builds ([Column metadata](#sqlite-schema-discovery)), native definitions planned | MVP where authoritative |
 | Table/document browse | MVP | MVP | Dev builds ([Browse limits](#sqlite-result-limits), bound filter/sort, unstable offset) | MVP |
 | Native SQL workbench | MVP | MVP | Dev builds ([Query limits](#sqlite-result-limits)) | N/A |
 | Blank query / Clear result | MVP | MVP | Dev builds (one workspace; Mod+W alias) | MVP |
@@ -27,6 +27,19 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Browse page / selection / filter export | MVP | MVP | [Planned only](#sqlite-export) | MVP |
 | Import | Post | Post | Post | Post |
 | Backup/restore | Future, engine-native | Future, engine-native | Future, SQLite API | Future, engine-native |
+
+## SQLite schema discovery
+
+| Navigator metadata | SQLite development build |
+|---|---|
+| Objects | First 10,000 tables and views in main, ordered by name |
+| Reserved names | Exclude the literal prefix `sqlite_` regardless of ASCII case |
+| Columns | First 1,024 per object, loaded on demand |
+| Object and column names | Nonempty, up to 256 UTF-8 bytes |
+| Declared types | Up to 256 UTF-8 bytes, longer types hidden |
+| Incomplete metadata | Warn even when all names are omitted |
+
+The object and column limits apply before the name length checks. Skipped names leave gaps. Hiding a type keeps the column visible.
 
 ## SQLite operation controls
 
@@ -69,7 +82,7 @@ SQLite returns storage classes. The exporter does not infer decimal or timestamp
 
 Choose the destination in the native save dialog. The app protects open SQLite databases and workspace files. See [export formats and examples](../user-guide/exports.md#formats).
 
-The operation controls, result limits and export properties above have manifests and regression tests. Other capabilities still need verification before release.
+The schema discovery rules, operation controls, result limits and export properties above have manifests and regression tests. Other capabilities still need verification before release.
 
 ## SQLite workspace
 
