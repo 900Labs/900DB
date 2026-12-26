@@ -13,20 +13,24 @@ CHECK = ROOT / "scripts/check-sqlite-capabilities.py"
 DOCS = (ROOT / "docs/reference/capability-matrix.md").read_text(encoding="utf-8")
 MANIFEST = (ROOT / "src-tauri/tests/data/sqlite-operation-controls.json").read_text(encoding="utf-8")
 LIMITS = (ROOT / "src-tauri/tests/data/sqlite-result-limits.json").read_text(encoding="utf-8")
+EXPORT = (ROOT / "src-tauri/tests/data/sqlite-export.json").read_text(encoding="utf-8")
 CONTROLS = json.loads(MANIFEST)
 
 
 class SQLiteCapabilityTests(unittest.TestCase):
-    def check(self, docs=DOCS, manifest=MANIFEST, limits=LIMITS):
+    def check(self, docs=DOCS, manifest=MANIFEST, limits=LIMITS, export=EXPORT):
         with tempfile.TemporaryDirectory() as tmp:
             matrix = Path(tmp) / "matrix.md"
             data = Path(tmp) / "controls.json"
             results = Path(tmp) / "limits.json"
+            properties = Path(tmp) / "export.json"
+            properties.write_text(export, encoding="utf-8")
             matrix.write_text(docs, encoding="utf-8")
             data.write_text(manifest, encoding="utf-8")
             results.write_text(limits, encoding="utf-8")
             return subprocess.run(
-                [sys.executable, CHECK, "--docs", matrix, "--manifest", data, "--limits", results],
+                [sys.executable, CHECK, "--docs", matrix, "--manifest", data,
+                 "--limits", results, "--export", properties],
                 capture_output=True, text=True, timeout=10,
             )
 
@@ -100,6 +104,58 @@ class SQLiteCapabilityTests(unittest.TestCase):
         ):
             with self.subTest(limits=bad):
                 self.assertEqual(self.check(limits=bad).returncode, 1)
+
+    def test_rejects_unsupported_export_even_with_matching_manifest_changes(self):
+        data = json.loads(EXPORT)
+        for old, new, changes in (
+            ("Current Query editor SQL", "Last executed SQL", {"source": "last_query"}),
+            ("even beyond the preview limits", "preview only", {"preview_limited": True}),
+            ("| Unavailable |", "| Browse page |", {"browse_page": True}),
+            ("| Unavailable |", "| Selection |", {"selection": True}),
+            ("| Unavailable |", "| Browse filter |", {"browse_filter": True}),
+            ("No header", "With header", {"csv_header": True}),
+            ("formula protection enabled", "raw CSV", {"csv_formula_protection": False}),
+            ("One array of tagged values per row, in column order", "Named objects", {"ndjson_rows": "objects"}),
+            ("Opaque display marker in both formats", "Original bytes", {"invalid_utf8_text": "preserved"}),
+            ("64 KiB per value", "128 KiB per value", {"max_text_bytes": 131072, "max_blob_bytes": 131072}),
+        ):
+            with self.subTest(changes=changes):
+                self.assertIn(old, DOCS)
+                claimed = DOCS.replace(old, new)
+                self.assertEqual(self.check(claimed).returncode, 1)
+                self.assertEqual(self.check(claimed, export=json.dumps(data | changes)).returncode, 1)
+
+    def test_rejects_ambiguous_or_incomplete_export_claims(self):
+        for old, new in (
+            ("[Export scope and formats](#sqlite-export)", "CSV and NDJSON"),
+            ("[Planned only](#sqlite-export)", "Dev builds"),
+            ("## SQLite export", "## SQLite export\n\n## SQLite export"),
+            ("| Export property |", "| Property |"),
+            ("| CSV | No header, formula protection enabled |\n", ""),
+            ("| NDJSON |", "| NDJSON | Lossless timestamps |\n| NDJSON |"),
+            ("does not infer decimal or timestamp types", "preserves declared decimal and timestamp types"),
+            ("| Import |", "|Selection export|MVP|MVP|Dev builds|MVP|\n| Import |"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, DOCS)
+                self.assertEqual(self.check(DOCS.replace(old, new)).returncode, 1)
+        for extra in ("| CSV | Raw |", "| Browse page / selection / filter export | MVP | MVP | Dev builds | MVP |"):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.check(DOCS + "\n" + extra).returncode, 1)
+
+    def test_rejects_invalid_export_manifest(self):
+        data = json.loads(EXPORT)
+        for bad in (
+            "[]", "{}", EXPORT.replace("{", '{"source": "preview",', 1),
+            json.dumps(dict(data, sqlite_version="0.0.0")),
+            json.dumps(dict(data, unknown=True)),
+            json.dumps(dict(data, csv_header=0)),
+            json.dumps(dict(data, csv_formula_protection=1)),
+            json.dumps(dict(data, max_text_bytes=65536.0)),
+            json.dumps(dict(data, max_blob_bytes=65537)),
+        ):
+            with self.subTest(export=bad):
+                self.assertEqual(self.check(export=bad).returncode, 1)
 
     def test_rejects_invalid_manifest_even_if_the_table_is_correct(self):
         for bad in (

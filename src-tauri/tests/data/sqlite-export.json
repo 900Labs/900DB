@@ -1,0 +1,14 @@
+{
+  "sqlite_version": "3.55.0",
+  "source": "query_editor",
+  "preview_limited": false,
+  "browse_page": false,
+  "selection": false,
+  "browse_filter": false,
+  "csv_header": false,
+  "csv_formula_protection": true,
+  "ndjson_rows": "tagged_arrays",
+  "invalid_utf8_text": "opaque",
+  "max_text_bytes": 65536,
+  "max_blob_bytes": 65536
+}

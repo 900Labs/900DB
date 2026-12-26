@@ -4,7 +4,7 @@
 //!
 //! Exercises the REAL application core (`app::Db900App::export_query`) — which
 //! streams rusqlite rows one at a time through the REAL M0-08 export pipeline
-//! (`db900db_export`: spreadsheet-safe CSV + lossless NDJSON + atomic
+//! (`db900db_export`: spreadsheet-safe CSV + typed NDJSON + atomic
 //! temp→finalize writer) — against a SYNTHETIC temp database holding a table
 //! with several column types plus a CSV-injection payload. The OS save dialog
 //! is replaced by the TEST-ONLY injected [`app::SaveDialogHook`]
@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use db900db_connectors::DbValue;
+use db900db_connectors::{DbValue, DEFAULT_LIMITS};
 use db900db_core::{OperationLane, OperationState};
 use db900db_meta::store::DB_FILE_NAME;
 use rusqlite::Connection;
@@ -552,7 +552,7 @@ fn export_csv_produces_a_formula_safe_finalized_file() {
 }
 
 #[test]
-fn export_ndjson_round_trips_losslessly() {
+fn export_ndjson_round_trips_mapped_values() {
     let fixture = Fixture::new();
     let target = fixture.output.join("result.ndjson");
     let sql =
@@ -578,9 +578,9 @@ fn export_ndjson_round_trips_losslessly() {
     let content = std::fs::read_to_string(&target).expect("read finalized NDJSON");
 
     // One positional JSON array per row; parse each non-empty line back through
-    // the M0-04 serde model of `DbValue`. Because integers/decimals/floats are
-    // carried as decimal strings and NaN/±Inf are explicit tags, this decodes
-    // to EXACTLY the live typed rows — the lossless round-trip proof.
+    // the M0-04 serde model of `DbValue`. Because integers and floats are
+    // carried as decimal strings and NaN/±Inf are explicit tags, the decoded
+    // rows match the mapped values exposed by Query.
     let parsed: Vec<Vec<DbValue>> = content
         .lines()
         .filter(|line| !line.is_empty())
@@ -990,27 +990,193 @@ fn export_requires_explicit_retry_after_output_directory_is_restored() {
     }
 }
 
+fn export_claims() -> serde_json::Value {
+    serde_json::from_str(include_str!("data/sqlite-export.json")).unwrap()
+}
+
+fn checked_export(
+    app: &Db900App,
+    sid: &str,
+    sql: &str,
+    format: ExportFormat,
+    target: &Path,
+    rows: u64,
+) -> String {
+    let ExportOutcome::Completed { summary } = app.export_query(sid, sql, format).unwrap() else {
+        panic!("expected a completed export");
+    };
+    let content = fs::read_to_string(target).unwrap();
+    assert_eq!(summary.format, format);
+    assert_eq!(summary.rows_written, rows);
+    assert_eq!(summary.bytes_written, content.len() as u64);
+    assert!(!summary.truncated);
+    assert_eq!(
+        app.supervisor_operation_state(sid),
+        Some(OperationState::Completed)
+    );
+    content
+}
+
 #[test]
-fn export_query_error_preserves_old_output_and_unrelated_sibling() {
+fn exports_include_rows_beyond_both_preview_limits() {
+    let claims = export_claims();
+    assert_eq!(claims["sqlite_version"], rusqlite::version());
+    assert_eq!(claims["preview_limited"], false);
+
+    // One result exceeds the row cap, the other exceeds the cumulative byte
+    // budget. The generated row numbers make omissions and duplicate rows visible.
+    for (count, width, visible) in [(1001, 4, 1000), (129, 65535, 127)] {
+        let sql = format!(
+            "WITH RECURSIVE seq(n) AS (
+                 SELECT id FROM export_sample WHERE id=1
+                 UNION ALL SELECT n+1 FROM seq WHERE n<{count}
+             ) SELECT printf('%0*d', {width}, n) FROM seq ORDER BY n"
+        );
+        for (format, name) in [
+            (ExportFormat::Csv, "out.csv"),
+            (ExportFormat::Ndjson, "out.ndjson"),
+        ] {
+            let fixture = Fixture::new();
+            let target = fixture.output.join(name);
+            let app = app_saving_to(&target);
+            let sid = app.connect_sqlite(&fixture.database).unwrap().session_id;
+            let mut batch = app.start_query(&sid, &sql).unwrap();
+            let mut shown = batch.rows.len();
+            while let Some(token) = batch.next_token {
+                batch = app.next_batch(&sid, &token).unwrap();
+                shown += batch.rows.len();
+            }
+            assert!(batch.truncated);
+            assert_eq!(shown, visible);
+
+            let content = checked_export(&app, &sid, &sql, format, &target, count);
+            let mut lines = content.split_inclusive('\n');
+            for n in 1..=count {
+                let value = format!("{n:0width$}");
+                let expected = match format {
+                    ExportFormat::Csv => format!("{value}\r\n"),
+                    ExportFormat::Ndjson => {
+                        format!("[{{\"kind\":\"text\",\"value\":\"{value}\"}}]\n")
+                    }
+                };
+                assert_eq!(lines.next(), Some(expected.as_str()));
+            }
+            assert!(lines.next().is_none());
+            assert_files(&fixture.output, &[&target]);
+        }
+    }
+}
+
+#[test]
+fn exports_preserve_column_order_and_distinguish_mapped_values_from_original_bytes() {
+    let claims = export_claims();
+    assert_eq!(claims["csv_header"], false);
+    assert_eq!(claims["csv_formula_protection"], true);
+    assert_eq!(claims["ndjson_rows"], "tagged_arrays");
+    assert_eq!(claims["invalid_utf8_text"], "opaque");
+
+    // Duplicate labels cannot be used as keys. The first two fields look the
+    // same in CSV, and the BLOB's base64 starts with a formula trigger.
+    let sql = "SELECT NULL AS value, '' AS value, 9223372036854775807,
+                      1.25, '2026-01-02T03:04:05Z', '=2+2', x'FBFF', CAST(x'8081' AS TEXT)";
     let fixture = Fixture::new();
     let target = fixture.output.join("out.csv");
-    let sibling = fixture.output.join("out.csv.part");
-    fs::write(&target, b"previous export").unwrap();
-    fs::write(&sibling, b"independent data").unwrap();
     let app = app_saving_to(&target);
     let sid = app.connect_sqlite(&fixture.database).unwrap().session_id;
-    // The first row succeeds. The next exceeds the adapter's cell limit.
-    let err = app
-        .export_query(
-            &sid,
-            "SELECT 'first' UNION ALL SELECT hex(zeroblob(65536))",
-            ExportFormat::Csv,
-        )
-        .unwrap_err();
-    assert!(err.to_string().starts_with("sqlite cell limit:"), "{err}");
-    assert_eq!(fs::read(&target).unwrap(), b"previous export");
-    assert_eq!(fs::read(&sibling).unwrap(), b"independent data");
-    assert_files(&fixture.output, &[&target, &sibling]);
+    let csv = checked_export(&app, &sid, sql, ExportFormat::Csv, &target, 1);
+    assert_eq!(
+        csv,
+        ",,9223372036854775807,1.25,2026-01-02T03:04:05Z,'=2+2,'+/8=,<2 bytes; invalid utf-8 text>\r\n"
+    );
+
+    let target = fixture.output.join("out.ndjson");
+    let app = app_saving_to(&target);
+    let sid = app.connect_sqlite(&fixture.database).unwrap().session_id;
+    let ndjson = checked_export(&app, &sid, sql, ExportFormat::Ndjson, &target, 1);
+    assert_eq!(ndjson.lines().count(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&ndjson).unwrap(),
+        serde_json::json!([
+            {"kind": "null"},
+            {"kind": "text", "value": ""},
+            {"kind": "integer", "value": {"digits": "9223372036854775807", "bits": 64, "signed": true}},
+            {"kind": "float", "value": {"kind": "finite", "value": "1.25"}},
+            {"kind": "text", "value": "2026-01-02T03:04:05Z"},
+            {"kind": "text", "value": "=2+2"},
+            {"kind": "binary", "value": {"byte_length": 2, "content": {"kind": "inline_base64", "value": "+/8="}}},
+            {"kind": "opaque", "value": {
+                "display": "<2 bytes; invalid utf-8 text>",
+                "type_identity": {"engine": "sqlite", "native_type": "text"}
+            }}
+        ])
+    );
+}
+
+#[test]
+fn export_query_error_preserves_old_output_and_unrelated_sibling() {
+    let claims = export_claims();
+    assert_eq!(claims["max_text_bytes"], DEFAULT_LIMITS.cell_string_max);
+    assert_eq!(claims["max_blob_bytes"], DEFAULT_LIMITS.cell_binary_max);
+
+    for (format, name) in [
+        (ExportFormat::Csv, "out.csv"),
+        (ExportFormat::Ndjson, "out.ndjson"),
+    ] {
+        let fixture = Fixture::new();
+        let source = fs::read(&fixture.database).unwrap();
+        let target = fixture.output.join(name);
+        let sibling = fixture.output.join(format!("{name}.part"));
+        fs::write(&target, b"previous export").unwrap();
+        fs::write(&sibling, b"independent data").unwrap();
+        let app = app_saving_to(&target);
+        let sid = app.connect_sqlite(&fixture.database).unwrap().session_id;
+
+        // Fail after one good row. Each bad cell exceeds the limit by a
+        // single byte. The text contains 32,768 two-byte characters plus "x".
+        for (kind, expression) in [
+            ("TEXT", "replace(hex(zeroblob(16384)), '0', 'é') || 'x'"),
+            ("BLOB", "zeroblob(65537)"),
+        ] {
+            let sql = format!("SELECT 'first' UNION ALL SELECT {expression}");
+            let err = app.export_query(&sid, &sql, format).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "sqlite cell limit: {kind} exceeds the byte limit. Select a smaller value."
+                )
+            );
+            assert_eq!(
+                app.supervisor_operation_state(&sid),
+                Some(OperationState::Failed)
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"previous export");
+            assert_eq!(fs::read(&sibling).unwrap(), b"independent data");
+            assert_files(&fixture.output, &[&target, &sibling]);
+        }
+
+        // Retry on the same connection at both exact limits. 65,536 zero
+        // bytes encode as 21,845 full base64 groups and one padded group.
+        let sql = "SELECT replace(hex(zeroblob(16384)), '0', 'é'), zeroblob(65536)";
+        let content = checked_export(&app, &sid, sql, format, &target, 1);
+        let text = "é".repeat(32768);
+        let binary = "AAAA".repeat(21845) + "AA==";
+        match format {
+            ExportFormat::Csv => assert_eq!(content, format!("{text},{binary}\r\n")),
+            ExportFormat::Ndjson => assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&content).unwrap(),
+                serde_json::json!([
+                    {"kind": "text", "value": text},
+                    {"kind": "binary", "value": {
+                        "byte_length": 65536,
+                        "content": {"kind": "inline_base64", "value": binary}
+                    }}
+                ])
+            ),
+        }
+        assert_eq!(fs::read(&sibling).unwrap(), b"independent data");
+        assert_files(&fixture.output, &[&target, &sibling]);
+        assert_eq!(fs::read(&fixture.database).unwrap(), source);
+    }
 }
 
 #[cfg(unix)]

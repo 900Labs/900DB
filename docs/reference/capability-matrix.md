@@ -23,8 +23,8 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Visual schema designer | Post | Post | Post | Post, engine-native |
 | Cell copy (display / raw / typed) | MVP | MVP | Dev builds | MVP |
 | Inspect value | MVP | MVP | Dev builds (modal in this tree; not packaged) | MVP |
-| CSV and typed NDJSON export | MVP | MVP | Dev builds (Query editor SQL via native save dialog, open SQLite and workspace files protected) | MVP, canonical Extended JSON |
-| Browse page / selection / filter export | MVP | MVP | Planned (not this build) | MVP |
+| CSV and typed NDJSON export | MVP | MVP | Dev builds ([Export scope and formats](#sqlite-export)) | MVP, canonical Extended JSON |
+| Browse page / selection / filter export | MVP | MVP | [Planned only](#sqlite-export) | MVP |
 | Import | Post | Post | Post | Post |
 | Backup/restore | Future, engine-native | Future, engine-native | Future, SQLite API | Future, engine-native |
 
@@ -54,7 +54,22 @@ These limits use the estimated size of the rows and their framing. Serialized JS
 
 A wide row can fill a page or batch before it reaches the row limit. Browse continues from the last row shown. Query counts each batch toward the preview limit. An exact fit is complete if no more rows exist. Exports follow [separate rules](../user-guide/exports.md).
 
-The operation controls and result limits above have manifests and native tests. Other capabilities still need verification before release.
+## SQLite export
+
+| Export property | SQLite development build |
+|---|---|
+| Source | Current Query editor SQL, even beyond the preview limits |
+| Browse page, selection or Browse filter | Unavailable |
+| CSV | No header, formula protection enabled |
+| NDJSON | One array of tagged values per row, in column order |
+| Invalid UTF-8 TEXT | Opaque display marker in both formats |
+| TEXT or BLOB | Up to 64 KiB per value, larger values stop the export |
+
+SQLite returns storage classes. The exporter does not infer decimal or timestamp types.
+
+Choose the destination in the native save dialog. The app protects open SQLite databases and workspace files. See [export formats and examples](../user-guide/exports.md#formats).
+
+The operation controls, result limits and export properties above have manifests and regression tests. Other capabilities still need verification before release.
 
 ## SQLite workspace
 

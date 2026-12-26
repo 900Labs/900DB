@@ -29,6 +29,8 @@ The editor draft and local [query history](data-handling.md) can still contain t
 
 ### Export file errors
 
+If the app reports `sqlite cell limit`, one TEXT or BLOB exceeded 65,536 bytes. Exclude the large column or select a smaller value, then export again. A smaller row count alone will not help if that value is still present. See [export formats](../user-guide/exports.md#formats).
+
 For `[export_protected_destination]`, choose a new filename away from your database and workspace files. The app refused to replace a protected file. See [export file safety](../user-guide/exports.md).
 
 For `[export_io]`, check that the destination folder still exists, that you can create and rename files there, and that enough free space remains for the new export alongside any previous version. Close applications holding the destination open or try a new name in a private folder.

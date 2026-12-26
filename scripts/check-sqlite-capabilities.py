@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare SQLite capability tables with the manifests exercised by native tests."""
+"""Compare SQLite capability tables with manifests exercised by regression tests."""
 
 import argparse
 import json
@@ -10,6 +10,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_HEADER = "| Capability | PostgreSQL | MySQL | SQLite | MongoDB |\n|---|---:|---:|---:|---:|"
+EXPORT = "## SQLite export"
+EXPORT_CELLS = {
+    "CSV and typed NDJSON export": "Dev builds ([Export scope and formats](#sqlite-export))",
+    "Browse page / selection / filter export": "[Planned only](#sqlite-export)",
+}
 CONTROLS = "## SQLite operation controls"
 LINK = "[SQLite controls](#sqlite-operation-controls)"
 LIMITS = "## SQLite result limits"
@@ -50,7 +55,40 @@ def result_table(manifest, version):
     return "\n".join(table)
 
 
-def check(manifest, limits, docs):
+def export_table(manifest, version):
+    # Only the combinations exercised by the SQLite fixtures can be published.
+    # Require exact JSON types because False == 0 and True == 1 in Python.
+    data = json.loads(manifest, object_pairs_hook=unique_fields)
+    expected = {
+        "sqlite_version": version,
+        "source": "query_editor",
+        "preview_limited": False,
+        "browse_page": False,
+        "selection": False,
+        "browse_filter": False,
+        "csv_header": False,
+        "csv_formula_protection": True,
+        "ndjson_rows": "tagged_arrays",
+        "invalid_utf8_text": "opaque",
+        "max_text_bytes": 64 * 1024,
+        "max_blob_bytes": 64 * 1024,
+    }
+    if data != expected or any(type(data[key]) is not type(value) for key, value in expected.items()):
+        raise ValueError("SQLite export manifest differs from the verified scope, formats or cell limits")
+
+    return (
+        "| Export property | SQLite development build |\n"
+        "|---|---|\n"
+        "| Source | Current Query editor SQL, even beyond the preview limits |\n"
+        "| Browse page, selection or Browse filter | Unavailable |\n"
+        "| CSV | No header, formula protection enabled |\n"
+        "| NDJSON | One array of tagged values per row, in column order |\n"
+        "| Invalid UTF-8 TEXT | Opaque display marker in both formats |\n"
+        f"| TEXT or BLOB | Up to {data['max_text_bytes'] // 1024} KiB per value, larger values stop the export |"
+    )
+
+
+def check(manifest, limits, export, docs):
     data = json.loads(manifest, object_pairs_hook=unique_fields)
     fields = {"sqlite_version", "manual_cancel", "busy_timeout_ms", "statement_timeout_ms"}
     if not isinstance(data, dict) or set(data) != fields:
@@ -106,12 +144,32 @@ def check(manifest, limits, docs):
     if blocks[start:start + 2] != expected:
         raise ValueError("SQLite result limits must match the manifest and describe estimated sizes")
 
+    if any(cells.get(label) != cell for label, cell in EXPORT_CELLS.items()):
+        raise ValueError("the SQLite export cells must link to the checked scope and formats")
+    for row in rows:
+        if row[0].strip() not in EXPORT_CELLS and re.search(r"\b(?:export\w*|csv|ndjson)\b", f"{row[0]} {row[3]}", re.I):
+            raise ValueError("put SQLite export claims in the dedicated export table")
+    if EXPORT not in blocks or headings.count(EXPORT.casefold()) != 1:
+        raise ValueError("expected one SQLite export section")
+    start = blocks.index(EXPORT) + 1
+    table = export_table(export, version)
+    expected = [
+        table,
+        "SQLite returns storage classes. The exporter does not infer decimal or timestamp types.",
+    ]
+    if blocks[start:start + 2] != expected:
+        raise ValueError("SQLite export scope, formats or value mapping differ from the verified claims")
+
     # A second row elsewhere must not reintroduce a combined or conflicting claim.
     labels = [line.strip().strip("|").split("|")[0].strip() for line in docs.splitlines() if "|" in line]
     claims = [label for label in labels if re.search(r"cancel|timeout|deadline|operation controls", label, re.I)]
     if claims != ["Operation controls", "Manual cancellation", "Busy timeout", "Automatic statement deadline"]:
         raise ValueError("unexpected or repeated SQLite operation claim")
     folded = [label.casefold() for label in labels]
+    export_labels = [line.split("|")[1].strip() for line in table.splitlines()[2:]]
+    for label in [*EXPORT_CELLS, *export_labels]:
+        if folded.count(label.casefold()) != 1:
+            raise ValueError(f"missing or repeated SQLite export claim for {label}")
     required = list(RESULT_CELLS) + [title for _, title, _, _ in RESULTS]
     for label in required:
         if folded.count(label.casefold()) != 1:
@@ -123,18 +181,20 @@ def main():
     parser.add_argument("--docs", type=Path, default=ROOT / "docs/reference/capability-matrix.md")
     parser.add_argument("--manifest", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-operation-controls.json")
     parser.add_argument("--limits", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-result-limits.json")
+    parser.add_argument("--export", type=Path, default=ROOT / "src-tauri/tests/data/sqlite-export.json")
     args = parser.parse_args()
     try:
         check(
             args.manifest.read_text(encoding="utf-8"),
             args.limits.read_text(encoding="utf-8"),
+            args.export.read_text(encoding="utf-8"),
             args.docs.read_text(encoding="utf-8"),
         )
     except OSError:
         sys.exit("check-sqlite-capabilities.py: cannot read a manifest or capability matrix")
     except ValueError as exc:
         sys.exit(f"check-sqlite-capabilities.py: {exc}")
-    print("check-sqlite-capabilities.py: ok - SQLite version, operation controls and result limits")
+    print("check-sqlite-capabilities.py: ok - SQLite version, operation controls, result limits and export")
 
 
 if __name__ == "__main__":

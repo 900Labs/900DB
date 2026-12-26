@@ -264,7 +264,7 @@ pub struct ColumnInfo {
 pub enum ExportFormat {
     /// Spreadsheet-safe CSV (formula neutralization default).
     Csv,
-    /// Lossless typed NDJSON.
+    /// Typed NDJSON preserving the mapped SQLite values.
     Ndjson,
 }
 

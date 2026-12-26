@@ -13,7 +13,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - Local source archive checks for required build inputs and excluded files.
 - A Chromium check for offline help navigation and search. The home page now uses a heading that the navigation script can select.
 - Pinned Tauri 2 / Svelte 5 / Rust workspace skeleton, connector contract, operation supervisor, read-only SQLite adapter library, and CSV/NDJSON export encoders.
-- Development-build SQLite workbench (unreleased): connect read-only, browse tables/views/columns, bounded typed queries with cancel, spreadsheet-safe CSV and lossless NDJSON export through the operating system's save dialog, seven-menu keyboard-accessible shell, command palette (`Mod+K`), navigator/result context menus, and an offline help window embedded from the local documentation build.
+- Development-build SQLite workbench (unreleased): connect read-only, browse tables/views/columns, bounded typed queries with cancel, spreadsheet-safe CSV and typed NDJSON export through the operating system's save dialog, seven-menu keyboard-accessible shell, command palette (`Mod+K`), navigator/result context menus, and an offline help window embedded from the local documentation build.
 - Native session-elevation and mutation gate behind the IPC surface (unreleased): per-session read-write elevation without create-on-typo, byte-exact statement confirmation, single-statement write classification, typed-verb confirmation for destructive statements, and blocking OS confirmation dialogs for elevation and every mutation.
 - Native session close: Disconnect and Close Session now close the engine session (elevation dies with it) before the interface resets.
 - Reviewed write-mode user flow in development builds (unreleased): Run classifies each statement natively first. Read queries execute directly. A single data-write/schema-change statement opens a modal review dialog (exact statement, engine, classification, destructive warning, autocommit note, typed primary verb for destructive statements) followed by the native confirmation dialog. Admin, unrecognized, and multi-statement input is refused with nothing executed. Database-menu, palette, and status-bar toggle commands elevate a session (`db.request_change_session`) or return it to safe mode (`db.leave_change_session`); the status-bar badge is a keyboard-reachable toggle reflecting the mode the native core reports.
@@ -32,6 +32,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- SQLite export help explains which SQL runs, how CSV and NDJSON represent values and when an export can exceed the preview. Oversized TEXT and BLOB errors now suggest selecting a smaller value.
 - SQLite Browse and Query show how wide rows affect page and preview sizes. Offline help lists the row limits and estimated byte limits for pages, batches and previews.
 - The capability matrix now distinguishes manual SQLite cancellation from the 500 ms lock wait. There is no automatic statement deadline.
 - You can now request cancellation while a reviewed SQLite write runs. The status bar shows the request until the write finishes or the request fails. Activity distinguishes an interrupted statement from a lock failure or a completed write.

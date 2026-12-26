@@ -102,6 +102,43 @@ test("offline help renders every page and searches the local index", async (t) =
     ["Query preview", "1,000", "8 MiB"],
   ]);
   await page.getByText("Serialized JSON can be larger.", { exact: false }).waitFor();
+  for (const [path, name] of [
+    ["reference/capability-matrix", "Export scope and formats"],
+    ["reference/capability-matrix", "Planned only"],
+    ["user-guide/exports", "SQLite export limits"],
+    ["development/test-strategy", "SQLite export table"],
+    ["databases/sqlite", "SQLite export details"],
+  ]) {
+    await page.goto(origin + "/" + path + "/");
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.waitForURL(origin + "/reference/capability-matrix/#sqlite-export");
+    await page.locator("h2#sqlite-export").waitFor();
+  }
+  const exportTable = page.getByRole("table").filter({ hasText: "Export property" });
+  assert.deepEqual(await exportTable.locator("tbody tr").evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.cells, (cell) => cell.textContent.trim()))
+  ), [
+    ["Source", "Current Query editor SQL, even beyond the preview limits"],
+    ["Browse page, selection or Browse filter", "Unavailable"],
+    ["CSV", "No header, formula protection enabled"],
+    ["NDJSON", "One array of tagged values per row, in column order"],
+    ["Invalid UTF-8 TEXT", "Opaque display marker in both formats"],
+    ["TEXT or BLOB", "Up to 64 KiB per value, larger values stop the export"],
+  ]);
+  for (const [path, name] of [
+    ["reference/capability-matrix", "export formats and examples"],
+    ["reference/troubleshooting", "export formats"],
+  ]) {
+    await page.goto(origin + "/" + path + "/");
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.waitForURL(origin + "/user-guide/exports/#formats");
+    await page.locator("h2#formats").waitFor();
+  }
+  const output = await page.locator("pre code").allTextContents();
+  assert.equal(output[0].trim(), ",,'=2+2");
+  assert.deepEqual(JSON.parse(output[1]), [
+    { kind: "null" }, { kind: "text", value: "" }, { kind: "text", value: "=2+2" },
+  ]);
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });

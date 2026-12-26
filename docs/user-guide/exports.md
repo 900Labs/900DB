@@ -6,20 +6,41 @@
 
 **Export query SQL** (the Query toolbar button, File → **Export query SQL…**, Data → **Export query SQL…**, `Mod+Shift+E`, or the grid context-menu item on the Query tab) reruns the SQL currently in the Query editor as CSV or NDJSON. You pick the destination in the operating-system save dialog. Cancelling that dialog writes nothing and is not an error.
 
-That is the only scope. Export does not use the Browse page, the current grid selection, or the Browse filter. On the Browse tab those commands are disabled with "Export from Browse is not available."
+The file can contain more rows than the preview. If the editor changes after you press **Run**, export uses the new SQL even if the grid still shows the old result. A new read can also see changes to the database. Review the editor before you save. To export fewer rows, put a filter or `LIMIT` in the SQL itself.
 
-Page, selection, and filter export are planned.
+Export ignores cell selections and Browse filters. On the Browse tab the commands are disabled with "Export from Browse is not available." Page, selection and filter export are planned. See [SQLite export limits](../reference/capability-matrix.md#sqlite-export).
 
 The native core classifies the SQL before opening the save dialog. Export accepts a single read-only statement in either session mode. To export an `EXPLAIN` or `EXPLAIN QUERY PLAN` result, the statement being explained must itself be an allowed read. 900DB does not run an automatic count solely to estimate an export.
 
 ## Formats
 
-- UTF-8 CSV for spreadsheets. The SQLite preview writes data rows in query column order without a header row. CSV may not preserve every native type. See the [three-row sample](../getting-started/first-connection.md#save-the-results).
-- Typed NDJSON for lossless integers, decimals, binary, and time values.
+**CSV** writes UTF-8 fields in query column order without a header row. NULL and empty text both produce an empty field. See the [three-row sample](../getting-started/first-connection.md#save-the-results).
+
+**NDJSON** writes one JSON array per row. Each element includes a type tag, so duplicate column names keep their positions and NULL stays distinct from empty text. Integers use decimal strings to preserve all 64 bits. SQLite returns values as stored. A date stored as text stays text, and a number stored as REAL cannot recover decimal precision already lost.
+
+For example, run `SELECT NULL, '', '=2+2';` and export it in each format.
+
+CSV
+
+```text
+,,'=2+2
+```
+
+NDJSON
+
+```json
+[{"kind":"null"},{"kind":"text","value":""},{"kind":"text","value":"=2+2"}]
+```
 
 CSV export adds an apostrophe to the start of text that could be interpreted as a spreadsheet formula. It checks for `=`, `+`, `-` and `@` even after a mix of Unicode whitespace and byte order marks (U+FEFF). This includes line feeds, vertical tabs and form feeds. A leading tab or carriage return also triggers protection on its own.
 
-The apostrophe goes before the original whitespace. For example, the text `-2` becomes `'-2`, while the number `-2` stays numeric. Some spreadsheet importers display the apostrophe. Choose typed NDJSON to preserve the original values. The desktop app does not offer raw CSV.
+The apostrophe goes before the original whitespace. For example, the text `-2` becomes `'-2`, while the number `-2` stays numeric. Some spreadsheet importers display the apostrophe. This also applies to base64 text for BLOBs. For example, `X'FBFF'` becomes `'+/8=` in CSV. NDJSON retains the original base64 `+/8=` and byte length. The desktop app does not offer raw CSV.
+
+### When a value cannot be copied exactly
+
+Invalid UTF-8 in a TEXT value becomes a display marker in both formats. NDJSON tags it as `opaque`. The original bytes cannot be reconstructed from the marker.
+
+Each TEXT or BLOB can contain up to 65,536 bytes before encoding. A larger value stops the export and leaves any previous destination intact. Select fewer columns or smaller values, then start a new export. The preview's page and batch limits do not apply to the file.
 
 Canonical Extended JSON for MongoDB is planned. There is no MongoDB adapter in this repository.
 

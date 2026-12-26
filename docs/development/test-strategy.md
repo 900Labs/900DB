@@ -144,6 +144,12 @@ Run `cargo test --locked -p db900db-export` for the streaming writer and `cargo 
 
 The CSV tests compare the exact bytes from the default encoder and the raw encoder with the same input. A native SQLite export checks embedded newlines, quotes, commas, mixed whitespace and byte order marks, plus negative numbers beside text that looks numeric. The test checks the reported row and byte counts against a single logical record. The NDJSON test compares the decoded values with the original query results.
 
+Run `python3 scripts/check-sqlite-capabilities.py` to check the [SQLite export table](../reference/capability-matrix.md#sqlite-export) against `src-tauri/tests/data/sqlite-export.json`. The gate covers the two matrix links, six properties and the type qualification.
+
+Compare the files for a 1,001-row query and a wide query that crosses the preview byte limit. Check each row in order, the reported counts, duplicate column labels, invalid UTF-8, NULL versus empty text and base64 starting with a plus sign. A 65,536-byte TEXT or BLOB should export. Add one byte to the second row, check that the prior file and its siblings survive and retry explicitly.
+
+Run `node --test tests/browser/results-workspace.mjs` after building the renderer. Keep an older preview visible while editing the SQL. Check that the selected format and current SQL reach the export command. On a filtered Browse page, verify that export stays unavailable. Repeat with real SQLite files in the desktop app to check actual output.
+
 ### Full export destination
 
 Run this check manually on a disposable disk image with a hard size limit. Never fill the system drive or a shared volume. Keep the synthetic SQLite database, workspace and logs on a separate filesystem. Verify the mount, its backing image and the size limit before reserving any space. Stop if any check fails.

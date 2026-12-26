@@ -74,6 +74,10 @@ fn bundled_section_links_work_only_on_eligible_help_origins() {
             "/help/reference/capability-matrix/index.html#sqlite-operation-controls",
             "/help/reference/capability-matrix/#sqlite-result-limits",
             "/help/reference/capability-matrix/index.html#sqlite-result-limits",
+            "/help/reference/capability-matrix/#sqlite-export",
+            "/help/reference/capability-matrix/index.html#sqlite-export",
+            "/help/user-guide/exports/#formats",
+            "/help/user-guide/exports/index.html#formats",
             "/help/reference/troubleshooting/index.html#missing-draft-or-activity-history",
             "/help/index.html#section_2",
         ] {

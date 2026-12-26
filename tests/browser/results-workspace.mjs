@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { after, before, test } from "node:test";
 import axe from "axe-core";
@@ -161,9 +162,8 @@ test("Query distinguishes no results from a first row too wide for a batch", asy
   assert.equal(await results.getByRole("status").count(), 0);
 });
 
-test("Query distinguishes exactly 1,000 rows from an excluded next row", async (t) => {
-  const page = await connectedPage(t);
-  await page.evaluate(() => {
+async function mockThousandRowPreview(page, truncatedRun) {
+  await page.evaluate((truncatedRun) => {
     const base = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command !== "start_query" && command !== "next_batch") return base(command, args);
@@ -173,11 +173,16 @@ test("Query distinguishes exactly 1,000 rows from an excluded next row", async (
       const next = offset + rows.length;
       return {
         columns: ["id"], rows,
-        truncated: next < 1000 || window.starts === 2,
+        truncated: next < 1000 || window.starts === truncatedRun,
         next_token: next < 1000 ? String(next) : null,
       };
     };
-  });
+  }, truncatedRun);
+}
+
+test("Query distinguishes exactly 1,000 rows from an excluded next row", async (t) => {
+  const page = await connectedPage(t);
+  await mockThousandRowPreview(page, 2);
   const grid = await openGrid(page, "Query");
   await page.getByRole("status").filter({ hasText: "Query complete. 1000 rows returned." }).waitFor();
   assert.equal(await grid.getAttribute("aria-rowcount"), "1001");
@@ -941,6 +946,108 @@ test("Unicode previews, hover, Inspect, copy and keyboard focus", async (t) => {
   assert.equal(await dialog.locator("textarea").first().inputValue(), firstValue);
   await dialog.getByRole("button", { name: "Copy display value" }).click();
   assert.equal(await page.evaluate(() => window.copied), firstValue);
+});
+
+const exportScope = JSON.parse(readFileSync("src-tauri/tests/data/sqlite-export.json", "utf8"));
+
+test("Export uses the edited Query SQL and format with a focused cell in a limited preview", async (t) => {
+  assert.equal(exportScope.source, "query_editor");
+  assert.equal(exportScope.selection, false);
+  assert.equal(exportScope.preview_limited, false);
+  const page = await connectedPage(t);
+  await mockThousandRowPreview(page, 1);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.exportsStarted = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "export_query") return base(command, args);
+      window.exportsStarted.push(args);
+      return {
+        status: "completed",
+        summary: {
+          rows_written: 1001, bytes_written: args.format === "Csv" ? 4896 : 69964,
+          format: args.format, truncated: false,
+        },
+      };
+    };
+  });
+
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  await editor.fill("SELECT id FROM items ORDER BY id");
+  const grid = await openGrid(page, "Query");
+  const limited = page.getByRole("status").filter({ hasText: "Showing the first 1000 rows. More rows exist." });
+  await limited.waitFor();
+  const format = page.getByRole("combobox", { name: "Export format" });
+  for (const [type, sql, bytes, cell] of [
+    ["Csv", "SELECT id FROM items ORDER BY id DESC", 4896, "7"],
+    ["Ndjson", "SELECT id + 1 FROM items ORDER BY id", 69964, "2"],
+  ]) {
+    await editor.fill(sql);
+    await format.selectOption(type);
+    const target = grid.getByRole("gridcell", { name: cell, exact: true });
+    if (type === "Csv") {
+      await target.press("Shift+F10");
+      await page.getByRole("menuitem", { name: /^Export query SQL/ }).click();
+    } else {
+      await target.press("Control+Shift+e");
+    }
+    await page.getByRole("status").filter({ hasText: `Exported 1001 rows (${bytes} bytes).` }).waitFor();
+    const { requestId, ...args } = await page.evaluate(() => window.exportsStarted.at(-1));
+    assert.ok(Number.isSafeInteger(requestId) && requestId > 0);
+    assert.deepEqual(args, { sessionId: "fixture", sql, format: type });
+  }
+  assert.equal(await page.evaluate(() => window.exportsStarted.length), 2);
+  assert.equal(await page.evaluate(() => window.starts), 1);
+  assert.ok(await limited.isVisible());
+  assert.equal(await grid.getAttribute("aria-rowcount"), "1001");
+});
+
+test("Filtered Browse blocks grid export and its shortcut without exporting the hidden Query", async (t) => {
+  assert.equal(exportScope.browse_page, false);
+  assert.equal(exportScope.browse_filter, false);
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.exportsStarted = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "export_query") window.exportsStarted.push(args);
+      if (command === "describe_object") {
+        return { name: "items", kind: "table", columns: [{ name: "name", type_affinity: "TEXT" }] };
+      }
+      if (command !== "browse_page") return base(command, args);
+      const value = args.request.filter_column === "name" ? args.request.filter_value : "unfiltered";
+      return {
+        ...(await base(command, args)), columns: ["name"],
+        rows: [[{ kind: "text", value }]],
+      };
+    };
+  });
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  const sql = "SELECT 42";
+  await editor.fill(sql);
+  const grid = await openGrid(page, "Browse");
+  await page.getByRole("combobox", { name: "Filter column" }).selectOption("name");
+  await page.getByRole("textbox", { name: "Filter value" }).fill("filtered");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const cell = grid.getByRole("gridcell", { name: "filtered", exact: true });
+  await cell.press("Shift+F10");
+  const item = page.getByRole("menuitem", { name: /^Export query SQL/ });
+  assert.equal(await item.getAttribute("aria-disabled"), "true");
+  const reason = "Export from Browse is not available.";
+  assert.equal(await item.locator(".reason").textContent(), reason);
+  await item.press("Enter");
+  await page.keyboard.press("Escape");
+  await cell.press("Control+Shift+e");
+  await page.getByRole("status").filter({ hasText: reason }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.exportsStarted), []);
+
+  await page.getByRole("tab", { name: "Query", exact: true }).click();
+  assert.equal(await editor.inputValue(), sql);
+  await page.getByRole("button", { name: "Export query SQL", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Export cancelled." }).waitFor();
+  const calls = await page.evaluate(() => window.exportsStarted);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].sql, sql);
 });
 
 test("restored-draft notice follows editing and export outcomes", async (t) => {

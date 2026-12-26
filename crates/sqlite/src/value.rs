@@ -39,7 +39,7 @@ pub fn value_ref_to_dbvalue(v: ValueRef<'_>, limits: &Limits) -> Result<DbValue,
         ValueRef::Text(bytes) => {
             if bytes.len() > limits.cell_string_max {
                 return Err(error::resource_limit(
-                    "text cell exceeds string length ceiling",
+                    "TEXT exceeds the byte limit. Select a smaller value.",
                     LimitKind::CellString.label(),
                 ));
             }
@@ -57,7 +57,7 @@ pub fn value_ref_to_dbvalue(v: ValueRef<'_>, limits: &Limits) -> Result<DbValue,
         ValueRef::Blob(bytes) => {
             if bytes.len() > limits.cell_binary_max {
                 return Err(error::resource_limit(
-                    "inline binary exceeds byte ceiling; use a stream reference",
+                    "BLOB exceeds the byte limit. Select a smaller value.",
                     LimitKind::CellBinary.label(),
                 ));
             }
