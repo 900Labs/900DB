@@ -9,7 +9,7 @@
 // DOM-level proof over the REAL App shell (Svelte 5 `mount`) with the IPC
 // module and `fetch` mocked. All names/paths/values are synthetic.
 
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { mount, unmount } from "svelte";
 
 const ipc = vi.hoisted(() => ({
@@ -29,7 +29,9 @@ const ipc = vi.hoisted(() => ({
   leaveChangeSession: vi.fn(),
   executeMutation: vi.fn(),
   loadDraft: vi.fn(() => Promise.resolve(null as string | null)),
-  saveDraft: vi.fn(() => Promise.resolve()),
+  saveDraft: vi.fn((_text: string) => Promise.resolve()),
+  watchDraftShutdown: vi.fn((_onRequest: (token: number) => void) => Promise.resolve()),
+  resolveDraftShutdown: vi.fn((_token: number, _allow: boolean) => Promise.resolve()),
   listHistory: vi.fn(() => Promise.resolve([] as never[])),
   clearHistory: vi.fn(() => Promise.resolve()),
 }));
@@ -371,5 +373,182 @@ describe("draft save is debounced (~500 ms) and honest", () => {
 
     expect(textarea().value).toBe("SELECT restored_draft");
     expect(ipc.saveDraft).not.toHaveBeenCalled();
+  });
+});
+
+describe("native shutdown and workspace drafts", () => {
+  let request: (token: number) => void;
+
+  beforeEach(() => {
+    vi.stubGlobal("isTauri", true);
+    ipc.watchDraftShutdown.mockImplementation(async (onRequest) => { request = onRequest; });
+    ipc.loadDraft.mockResolvedValue(RESTORED_SQL);
+    ipc.saveDraft.mockResolvedValue(undefined);
+    ipc.resolveDraftShutdown.mockResolvedValue(undefined);
+  });
+
+  function dialog() {
+    return document.querySelector<HTMLDialogElement>(".shutdown-dialog[open]");
+  }
+
+  it("installs the guard before restore and never replaces an unloaded draft", async () => {
+    let finish!: (value: string) => void;
+    ipc.loadDraft.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    mountApp();
+    await flush();
+    expect(ipc.watchDraftShutdown).toHaveBeenCalledTimes(1);
+    expect(ipc.watchDraftShutdown).toHaveBeenCalledBefore(ipc.loadDraft);
+    request(1);
+    await flush();
+    expect(ipc.resolveDraftShutdown).toHaveBeenCalledWith(1, true);
+    expect(ipc.saveDraft).not.toHaveBeenCalled();
+    finish(RESTORED_SQL);
+    await flush();
+    expect(ipc.saveDraft).not.toHaveBeenCalled();
+  });
+
+  it("does not save or run an untouched restored draft", async () => {
+    await connect();
+    request(1);
+    await flush();
+    expect(ipc.saveDraft).not.toHaveBeenCalled();
+    expect(ipc.resolveDraftShutdown).toHaveBeenCalledWith(1, true);
+    expect(ipc.reviewStatement).not.toHaveBeenCalled();
+    expect(ipc.startQuery).not.toHaveBeenCalled();
+  });
+
+  it("flushes the very last input including a deletion before the timer fires", async () => {
+    await connect();
+    const editor = textarea();
+    editor.value = "";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    request(4);
+    request(4);
+    await flush();
+    expect(ipc.saveDraft.mock.calls).toEqual([[""]]);
+    expect(ipc.saveDraft).toHaveBeenCalledBefore(ipc.resolveDraftShutdown);
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[4, true]]);
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("serializes stale and current saves, awaiting both before approval", async () => {
+    await connect();
+    let failOld!: () => void;
+    let finishLatest!: () => void;
+    ipc.saveDraft
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOld = () => reject(UNAVAILABLE); }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishLatest = resolve; }));
+    vi.useFakeTimers();
+    await typeSqlMicro("SELECT first");
+    await vi.advanceTimersByTimeAsync(500);
+    await typeSqlMicro("SELECT second");
+    await typeSqlMicro("UPDATE items SET label = 5");
+    request(2);
+    request(2);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(ipc.saveDraft.mock.calls).toEqual([["SELECT first"]]);
+    expect(ipc.resolveDraftShutdown).not.toHaveBeenCalled();
+    failOld();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.saveDraft.mock.calls).toEqual([["SELECT first"], ["UPDATE items SET label = 5"]]);
+    expect(ipc.resolveDraftShutdown).not.toHaveBeenCalled();
+    finishLatest();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[2, true]]);
+    expect(ipc.saveDraft).toHaveBeenCalledTimes(2);
+    expect(ipc.reviewStatement).not.toHaveBeenCalled();
+    expect(ipc.executeMutation).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed blank even after the editor has disconnected", async () => {
+    const root = await connect();
+    await clickButton(root, "Disconnect");
+    ipc.saveDraft.mockRejectedValueOnce(UNAVAILABLE);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true }));
+    await flush();
+    await clickButton(root, "Discard");
+    expect(ipc.saveDraft.mock.calls).toEqual([[""]]);
+    request(3);
+    await flush();
+    expect(ipc.saveDraft.mock.calls).toEqual([[""], [""]]);
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[3, true]]);
+  });
+
+  it("refuses silent loss after a failed autosave, then saves the corrected text", async () => {
+    const root = await connect();
+    ipc.saveDraft.mockRejectedValueOnce(OVERSIZED_REFUSAL).mockRejectedValueOnce(OVERSIZED_REFUSAL);
+    vi.useFakeTimers();
+    await typeSqlMicro("é".repeat(32768) + "x");
+    await vi.advanceTimersByTimeAsync(500);
+    request(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.saveDraft).toHaveBeenCalledTimes(2);
+    expect(dialog()?.textContent).toContain("Draft not saved");
+    expect(ipc.resolveDraftShutdown).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    await clickButton(root, "Keep editing");
+    expect(dialog()).toBeNull();
+    expect(textarea().value).toHaveLength(32769);
+    await typeSql("é".repeat(32768));
+    request(2);
+    await flush();
+    expect(ipc.saveDraft).toHaveBeenLastCalledWith("é".repeat(32768));
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[1, false], [2, true]]);
+  });
+
+  it("ignores a late cancel acknowledgement while a new refusal needs a decision", async () => {
+    const root = await connect();
+    let finish!: () => void;
+    ipc.resolveDraftShutdown.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    ipc.saveDraft.mockRejectedValue(new Error("private diagnostic"));
+    await typeSql("SELECT 123");
+    request(1);
+    await flush();
+    await clickButton(root, "Keep editing");
+    request(2);
+    await flush();
+    finish();
+    await flush();
+    expect(dialog()?.textContent).toContain("Draft not saved");
+    expect(dialog()?.textContent).not.toContain("private diagnostic");
+    await clickButton(root, "Discard unsaved changes and close");
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[1, false], [2, true]]);
+    expect(ipc.saveDraft.mock.calls).toEqual([["SELECT 123"], ["SELECT 123"]]);
+  });
+
+  it("ignores a queued duplicate arriving after cancellation", async () => {
+    const root = await connect();
+    ipc.saveDraft.mockRejectedValue(UNAVAILABLE);
+    await typeSql("SELECT 17");
+    request(1);
+    await flush();
+    await clickButton(root, "Keep editing");
+    request(1);
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(ipc.saveDraft).toHaveBeenCalledTimes(1);
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[1, false]]);
+  });
+
+  it("releases the editor on a stale reply and allows another request", async () => {
+    await connect();
+    ipc.resolveDraftShutdown.mockRejectedValueOnce(new Error("stale"));
+    await typeSql("SELECT 11");
+    request(1);
+    await flush();
+    expect(dialog()).toBeNull();
+    await typeSql("SELECT 12");
+    request(2);
+    await flush();
+    expect(ipc.saveDraft.mock.calls).toEqual([["SELECT 11"], ["SELECT 12"]]);
+    expect(ipc.resolveDraftShutdown.mock.calls).toEqual([[1, true], [2, true]]);
+  });
+
+  it("warns when the native guard cannot be registered", async () => {
+    ipc.watchDraftShutdown.mockRejectedValueOnce(new Error("private diagnostic"));
+    const root = await connect();
+    expect(root.textContent).toContain("Draft protection is unavailable");
+    expect(root.textContent).not.toContain("private diagnostic");
+    expect(textarea().value).toBe(RESTORED_SQL);
   });
 });

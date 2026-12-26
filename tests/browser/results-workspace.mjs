@@ -60,9 +60,22 @@ async function connectedPage(t, connect = true, delayDraft = false) {
         next_token: offset < rows.length ? String(offset) : null,
       };
     }
+    window.isTauri = true;
+    const callbacks = [];
+    window.shutdownReplies = [];
     window.__TAURI_INTERNALS__ = {
+      transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
         switch (cmd) {
+          case "watch_draft_shutdown": {
+            const receive = callbacks[args.channel.id];
+            let index = 0;
+            window.requestShutdown = (message) => receive({ index: index++, message });
+            return;
+          }
+          case "resolve_draft_shutdown":
+            window.shutdownReplies.push(args);
+            return;
           case "connect_sqlite":
             return {
               status: "connected",
@@ -1222,6 +1235,7 @@ test("Settings and Activity share saved history while the restored draft stays u
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await dialog.getByText("Entries kept locally: 100.").waitFor();
   await dialog.getByText(/One draft is shared across databases/).waitFor();
+  await dialog.getByText(/Close and macOS Quit try to save edits first/).waitFor();
   await dialog.getByText(/Clearing Activity keeps your draft/).waitFor();
   const clear = dialog.getByRole("button", { name: "Clear all activity…" });
   await clear.click();
@@ -2047,6 +2061,95 @@ test("palette isolates shortcuts and pointer input, Settings wraps reverse Tab",
   assert.match(await page.locator(":focus").innerText(), /Clear all activity/);
   await page.keyboard.press("Escape");
   assert.ok(await editor.evaluate((el) => el === document.activeElement));
+});
+
+test("draft shutdown blocks late edits and shortcuts until the native window goes away", async (t) => {
+  const page = await connectedPage(t);
+  const editor = page.locator("textarea.sql");
+  await editor.focus();
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.savedTexts = [];
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "save_draft") return base(command, args);
+      window.savedTexts.push(args.text);
+      await new Promise((resolve) => { window.finishSave = resolve; });
+    };
+    const field = document.querySelector("textarea.sql");
+    field.value = "UPDATE items SET label = 5";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    window.requestShutdown(1);
+    window.requestShutdown(1);
+  });
+  const modal = page.locator(".shutdown-dialog:modal");
+  await modal.waitFor();
+  await page.waitForFunction(() => window.finishSave !== undefined);
+  assert.deepEqual(await page.evaluate(() => window.shutdownReplies), []);
+  await editor.evaluate((field) => field.focus());
+  await page.keyboard.type("late edit");
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Escape");
+  assert.ok(await modal.isVisible());
+  assert.equal(await editor.inputValue(), "UPDATE items SET label = 5");
+  await page.evaluate(() => window.finishSave());
+  await page.waitForFunction(() => window.shutdownReplies.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.shutdownReplies), [{ token: 1, allow: true }]);
+  assert.deepEqual(await page.evaluate(() => window.savedTexts), ["UPDATE items SET label = 5"]);
+  await page.keyboard.press("Control+Enter");
+  assert.equal(await page.evaluate(() => window.starts), 0);
+  assert.ok(await modal.isVisible());
+});
+
+test("draft shutdown takes focus above Settings and requires explicit discard on failure", async (t) => {
+  const page = await connectedPage(t);
+  await page.evaluate(() => {
+    const base = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "save_draft") throw new Error("private diagnostic");
+      return base(command, args);
+    };
+  });
+  const editor = page.locator("textarea.sql");
+  await editor.fill("SELECT 123");
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("combobox", { name: /Search commands/ });
+  await search.fill("Settings");
+  await search.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.waitFor();
+  const invoker = settings.getByRole("button", { name: "Close", exact: true });
+  await invoker.focus();
+  await page.evaluate(() => window.requestShutdown(1));
+  const dialog = page.getByRole("dialog", { name: "Draft not saved" });
+  const keep = dialog.getByRole("button", { name: "Keep editing" });
+  const discard = dialog.getByRole("button", { name: "Discard unsaved changes and close" });
+  await keep.waitFor();
+  assert.ok(await keep.evaluate((el) => el === document.activeElement));
+  assert.doesNotMatch(await dialog.innerText(), /private diagnostic|SELECT 123/);
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await discard.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Tab");
+  assert.ok(await keep.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual(await page.evaluate(() => window.shutdownReplies), []);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(await invoker.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  assert.ok(await editor.evaluate((el) => el === document.activeElement));
+  assert.equal(await editor.inputValue(), "SELECT 123");
+  await page.evaluate(() => window.requestShutdown(2));
+  await keep.waitFor();
+  await page.addScriptTag({ content: axe.source });
+  const violations = await page.evaluate(async () =>
+    (await window.axe.run(document, { resultTypes: ["violations"] })).violations.map(({ id }) => id),
+  );
+  assert.deepEqual(violations, []);
+  await discard.click();
+  assert.deepEqual(await page.evaluate(() => window.shutdownReplies), [
+    { token: 1, allow: false }, { token: 2, allow: true },
+  ]);
+  assert.equal(await page.evaluate(() => window.starts), 0);
 });
 
 test("late write classification cannot stack a review on the command palette", async (t) => {

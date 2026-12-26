@@ -144,7 +144,7 @@
 
     <section aria-label="Drafts">
       <h4>Drafts</h4>
-      <p>One draft is shared across databases. The last saved text reopens without running. Edits over 64 KiB or edits still waiting to save can be lost when you quit.</p>
+      <p>One draft is shared across databases. The last saved text reopens without running. Close and macOS Quit try to save edits first. If saving fails, keep editing or discard the changes. The limit is 64 KiB.</p>
     </section>
 
     <div class="actions">

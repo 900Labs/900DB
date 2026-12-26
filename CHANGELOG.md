@@ -32,6 +32,8 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Changed
 
+- Closing the main window or choosing Quit on macOS now waits for pending SQL draft saves. If a save fails, the default choice keeps the editor open.
+
 - SQLite Settings and offline help explain which Activity entries and draft edits survive a restart, what clearing removes and when unsaved text can be lost.
 - SQLite now warns when the navigator omits names or declared types, even when no names fit. Browse flags incomplete column choices. Expanding a view preserves its kind. The offline guide explains the schema limits.
 - Keyboard navigation in the schema tree now distinguishes dots in table names from dots in column names.

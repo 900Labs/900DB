@@ -57,7 +57,9 @@ A query draft larger than 64 KiB is refused with "Draft not saved: too large." T
 
 ### Missing draft or Activity history
 
-Check [Settings](../user-guide/settings.md) for the number of saved entries. One workspace shares a single draft and the latest 100 saved Activity entries across databases. Clearing Activity keeps the draft. Quitting during the 500 ms typing delay or a storage failure can leave recent edits unsaved. A storage failure can also leave a blanked draft on disk. Keep a separate copy of important SQL.
+Check [Settings](../user-guide/settings.md) for the number of saved entries. One workspace shares a single draft and the latest 100 saved Activity entries across databases. Clearing Activity keeps the draft. If saving fails during main window Close or macOS Quit, choose **Keep editing** and copy your SQL before trying again. Discarding pending changes leaves the last saved text on disk. It can reappear even if you cleared the editor.
+
+If the editor reports that draft protection is unavailable, copy important SQL before closing. A crash, force quit or power loss can also interrupt a save.
 
 900DB keeps your draft, preferences and Activity history in its own local database. If that database is damaged or its migration history has gaps, 900DB preserves the old files in the app data directory under `recovery/` and starts with an empty workspace. This process leaves the SQLite database you opened alone.
 

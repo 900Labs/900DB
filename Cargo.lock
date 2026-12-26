@@ -752,6 +752,7 @@ dependencies = [
 name = "db900db-desktop"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "db900db-connectors",
  "db900db-core",
  "db900db-export",

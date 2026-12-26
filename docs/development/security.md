@@ -19,6 +19,7 @@
 - Database values/metadata render as text; no HTML, Markdown execution, remote image, or dangerous URL handling.
 - Generated operations bind scalar values and quote allow-listed identifiers through the adapter.
 - Raw query consoles require explicit Run and never auto-execute imports or recovered drafts.
+- The [shutdown decision](architecture.md#native-window-shutdown) carries only a native request number and a yes or no reply. The main window cannot initiate process exit through that reply, choose an exit code or target another window. Draft text uses the existing bounded save command.
 - New sessions start safe/read-only; write elevation is named, time/session limited, and still subordinate to server permissions.
 - Destructive/unknown operations fail closed into stronger preview and confirmation.
 - [CSV export](../user-guide/exports.md#formats) prefixes formula-like text with an apostrophe, including when whitespace or byte order marks precede the trigger.

@@ -45,9 +45,14 @@ History is local and user-controlled. Drafts and history can contain the exact S
 
 One draft is shared across all database files in the [SQLite workspace](../reference/capability-matrix.md#sqlite-workspace). On startup the editor loads the last saved text when you connect. Results stay empty. Check the active database before you press **Run**.
 
-The app waits about 500 ms after typing stops before attempting a save. Quitting during that delay can lose the last edit. A draft over 65,536 UTF-8 bytes shows "Draft not saved: too large." The editor keeps the full text. The previous saved draft stays on disk.
+The app normally waits about 500 ms after typing stops before saving. Closing the main window or choosing **Quit** on macOS skips that delay and waits for pending edits to save. This includes an empty draft. Neither action runs SQL.
 
-Storage failures can also leave an older draft in place without a warning, even after **Blank query**. Keep a separate copy of important SQL before quitting. Clearing [Activity](activity-history.md) leaves the draft alone.
+If you see **Draft not saved**, the editor still holds your changes.
+
+- **Keep editing** or `Escape` cancels the request. Copy your SQL somewhere safe. If you disconnected, open a database to see the editor again. For a draft over 65,536 UTF-8 bytes, shorten the text before trying again.
+- **Discard unsaved changes and close** continues with the requested Close or Quit. The previous saved draft can return on restart, even if you tried to blank it.
+
+Keep a separate copy of important SQL. A crash or force quit can lose pending edits. Clearing [Activity](activity-history.md) leaves the draft alone.
 
 ## Copying values
 

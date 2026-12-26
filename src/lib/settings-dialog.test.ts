@@ -222,7 +222,7 @@ describe("Settings dialog: ARIA + honest content, nothing fake", () => {
       "Drafts and Activity can contain SQL. Exports go to the folder you choose.",
     );
     expect(el.textContent).toContain(
-      "One draft is shared across databases. The last saved text reopens without running. Edits over 64 KiB or edits still waiting to save can be lost when you quit.",
+      "One draft is shared across databases. The last saved text reopens without running. Close and macOS Quit try to save edits first. If saving fails, keep editing or discard the changes. The limit is 64 KiB.",
     );
     expect(ipc.listHistory).toHaveBeenCalledWith(100);
   });

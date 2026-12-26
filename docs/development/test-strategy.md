@@ -71,6 +71,12 @@ Run `python3 scripts/check-sqlite-capabilities.py` to compare the [workspace cla
 
 For a desktop check use a disposable app profile. Restart between steps. Compare Activity and the Settings count to the saved entries. Confirm that clearing Activity leaves the draft and that **Blank query** leaves Activity alone. Check an oversized edit and a failed save against the last committed draft. Verify that startup opens no connection, restored SQL stays editable, no result appears and no new entry is created until an explicit run. Use only disposable data for failure injection.
 
+### Native Close and Quit
+
+Use a fresh disposable profile with a known saved draft for each action. Close the main window and, separately on macOS, invoke the application’s native Quit. Try each immediately after editing, before the 500 ms delay expires. Check unchanged text, already saved text, an empty edit, exactly 65,536 UTF-8 bytes and one extra byte. A test that simply exits the process skips the native decision.
+
+Induce a save failure in disposable workspace storage. Check that the warning focuses **Keep editing**, that cancel preserves the entire edit, and that shortening an oversized draft allows a new request to succeed. Test explicit discard separately. Reopen after each completed action and compare the editor with the saved bytes. Check Activity and the source database for unintended execution. Chromium exercises the decision UI with a simulated native request. It cannot verify the AppKit callbacks.
+
 ## SQLite schema discovery
 
 Run `cargo test --locked -p db900db-desktop --test app_discovery` with the bundled engine. Check the last permitted entry and one more for objects and columns. Include multibyte names and declared types at 256 and 257 UTF-8 bytes. Check that `sqliteSales` is visible and `sqlite_sequence` is absent.

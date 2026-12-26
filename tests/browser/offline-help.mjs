@@ -185,6 +185,13 @@ test("offline help renders every page and searches the local index", async (t) =
     ["Draft restore on startup", "Dev builds restore one saved draft of up to 64 KiB as text. It never runs automatically."],
   ]);
   await page.getByText("A failed save can leave the previous draft in place.", { exact: false }).waitFor();
+  await page.getByText("Main window Close and macOS Quit wait for pending edits", { exact: false }).waitFor();
+  await page.goto(origin + "/user-guide/query-workbench/");
+  const guide = await page.locator("body").innerText();
+  for (const phrase of ["Keep editing", "Discard unsaved changes and close", "force quit can lose pending edits"]) {
+    assert.ok(guide.includes(phrase), phrase);
+  }
+  assert.ok(!guide.includes("Quitting during that delay can lose the last edit."));
   assert.deepEqual(errors, []);
   t.diagnostic(pages.length + " help pages and local search passed");
 });

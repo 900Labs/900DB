@@ -14,7 +14,9 @@ WORKSPACE = "## SQLite workspace"
 WORKSPACE_HEADER = "| Shell feature | Status in this tree |\n|---|---|"
 WORKSPACE_NOTE = (
     "Activity and the draft are shared across SQLite files in one local workspace. "
-    "Saving is best effort. A failed save can leave the previous draft in place."
+    "Saving is best effort. A failed save can leave the previous draft in place. "
+    "Main window Close and macOS Quit wait for pending edits and offer to keep editing "
+    "if saving fails. A force quit can still lose edits."
 )
 DISCOVERY = "## SQLite schema discovery"
 DISCOVERY_CELLS = {

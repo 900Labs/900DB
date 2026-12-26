@@ -11,7 +11,7 @@
 // return structs (`SessionInfo`, `ObjectInfo`, ...) are serde-serialized with
 // their default (snake_case) field names, so their TS fields stay snake_case.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DbValue } from "./dbvalue";
 
 export interface SessionInfo {
@@ -119,6 +119,17 @@ export async function setPreference(key: string, value: string): Promise<void> {
 
 export async function saveDraft(text: string): Promise<void> {
   return invoke("save_draft", { text });
+}
+
+// Only the native shell can start a shutdown. A reply is scoped to its
+// pending request. Never send text, paths or a requested action here.
+export async function watchDraftShutdown(onRequest: (token: number) => void): Promise<void> {
+  const channel = new Channel<number>(onRequest);
+  return invoke("watch_draft_shutdown", { channel });
+}
+
+export async function resolveDraftShutdown(token: number, allow: boolean): Promise<void> {
+  return invoke("resolve_draft_shutdown", { token, allow });
 }
 
 export async function loadDraft(): Promise<string | null> {

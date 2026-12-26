@@ -9,6 +9,9 @@ export function modalSurface(dialog: HTMLElement) {
     let child: Element = dialog;
     while (child.parentElement && child !== document.body) {
       for (const sibling of child.parentElement.children) {
+        // A native dialog in the top layer must stay usable above this
+        // overlay. showModal() already makes the rest of the document inert.
+        if (sibling instanceof HTMLDialogElement) continue;
         if (sibling !== child && !sibling.matches('[inert], [aria-hidden="true"]')) {
           sibling.setAttribute("inert", "");
           hidden.push(sibling);

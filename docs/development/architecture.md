@@ -40,6 +40,12 @@ The renderer handles view state and user interaction. It does not own drivers, r
 
 Tauri capabilities expose only named application commands. Remote navigation, popups, inline scripts, broad filesystem scopes, and renderer-initiated arbitrary sockets are disabled.
 
+### Native window shutdown
+
+Only the main window registers `watch_draft_shutdown` before loading its draft. The native shell defers a main-window Close or macOS Quit and sends a request number on that channel. Repeated requests share one decision, with Quit taking precedence. The renderer pauses editing, waits for the current save and flushes the latest edit. A failed save needs an explicit discard to proceed. `resolve_draft_shutdown` can answer only the current native request. Help has neither grant.
+
+On macOS an AppKit delegate method defers Quit until the shell replies to the original request. Canceling keeps the editor open. The build compiles this small Objective-C source using the existing C toolchain. The shell checks that the method is absent before adding it. If the guard cannot be installed, setup stops before editing is available. The normal window-close handler remains separate. These checks cover orderly shutdown with a responsive editor. They cannot protect unsaved changes during a crash or force quit.
+
 ## Operations and backpressure
 
 The core supervisor tracks operation IDs, generations, lanes, cancellation requests and terminal states. In the SQLite query editor, `start_query` returns a bounded batch. Each `next_batch` requires the previous reply's single-use `next_token` for the same session. It re-executes the SQL and skips delivered rows. This provides no snapshot guarantee if the data or row order changes. `execute_query` remains a one-shot read. Generated Browse pages use a separate command, `browse_page`.

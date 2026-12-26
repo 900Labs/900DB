@@ -24,6 +24,8 @@
     "allow-save-draft",
     "allow-load-draft",
     "allow-list-history",
-    "allow-clear-history"
+    "allow-clear-history",
+    "allow-watch-draft-shutdown",
+    "allow-resolve-draft-shutdown"
   ]
 }

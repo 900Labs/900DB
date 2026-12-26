@@ -7,7 +7,7 @@
 //! query/cancel/export/mutation surface and — since SPRINT-026 — the
 //! non-secret local persistence surface (preferences, drafts, executed
 //! statement history) are exposed to the renderer as `#[tauri::command]`
-//! handlers in [`commands`], registered via `generate_handler!`. Since
+//! handlers in [`commands`]. [`shutdown`] handles native close decisions. Since
 //! SPRINT-024 (H1) every custom command is gated by the app ACL manifest
 //! (`build.rs` + `capabilities/default.json`, main window only). The renderer
 //! is loaded as static local assets only; it has no fs/shell/http/process
@@ -17,6 +17,7 @@
 
 mod app;
 mod commands;
+mod shutdown;
 
 fn main() {
     // The desktop boundary composes the native core. The M0-05 supervisor now
@@ -30,6 +31,8 @@ fn main() {
     );
 
     tauri::Builder::default()
+        .manage(shutdown::State::default())
+        .on_window_event(shutdown::window_event)
         // Compose the SPRINT-010 application core (supervisor + read-only
         // SQLite sessions +, since SPRINT-026, the local metadata store) as
         // managed state. It is `Send + Sync + 'static` so Tauri can share it
@@ -38,11 +41,12 @@ fn main() {
         // The store is opened in the SETUP hook from the CORE path API
         // `app_data_dir()` (Tauri's PathResolver, no plugin).
         // The resolved directory is native-only state and NEVER
-        // crosses IPC. Setup must never abort the app: a path-resolution
+        // crosses IPC. Storage is optional: a path-resolution
         // failure or a store-open failure DEGRADES honestly (no store;
         // sessions/queries unaffected; persistence commands return the
         // distinct "local state unavailable" refusal) — the hook returns
-        // `Ok(())` on every path.
+        // `Ok(())` even without a store. The independent quit guard must
+        // install before edits are accepted.
         .setup(|app| {
             use tauri::Manager;
             let core = match app.path().app_data_dir() {
@@ -56,6 +60,8 @@ fn main() {
                 }
             };
             app.manage(core);
+            #[cfg(target_os = "macos")]
+            shutdown::macos::install(app.handle())?;
             Ok(())
         })
         // Register the IPC command surface. Since SPRINT-024 (H1) the app ACL
@@ -88,6 +94,8 @@ fn main() {
             commands::load_draft,
             commands::list_history,
             commands::clear_history,
+            shutdown::watch_draft_shutdown,
+            shutdown::resolve_draft_shutdown,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 900DB desktop skeleton");

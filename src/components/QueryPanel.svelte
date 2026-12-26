@@ -10,7 +10,6 @@
     exportQuery,
     reviewStatement,
     executeMutation,
-    saveDraft,
   } from "../lib/ipc";
   import type { DbValue } from "../lib/dbvalue";
   import type { FocusedCell } from "../lib/results-grid";
@@ -39,6 +38,7 @@
     onCellFocusChange,
     onCellContextMenu,
     draftRestored = false,
+    shutdownUnavailable = false,
   }: {
     sessionId: string;
     engine: string;
@@ -47,6 +47,7 @@
     isCurrentSession: (id: string) => boolean;
     initialDraft?: string | null;
     draftRestored?: boolean;
+    shutdownUnavailable?: boolean;
     onRequestChangeSession?: () => void;
     onReviewOpen?: () => boolean | void;
     selectedObject: ObjectInfo | null;
@@ -157,19 +158,13 @@
     }
   });
 
-  // Draft persistence (SPRINT-026b): every editor change mirrors to the App
-  // (renderer-local, so a remount after disconnect/reconnect seeds exactly
-  // what was typed) and schedules a DEBOUNCED native save. Saving is
-  // best-effort and silent except for one honest case: a natively refused
-  // oversized draft (64 KiB ceiling) shows the transient "Draft not saved:
-  // too large." notice — never a silent truncation. A store that is
-  // unavailable or fails I/O skips silently (the draft stays in memory).
-  const DRAFT_SAVE_DELAY_MS = 500;
+  // Mirror the editor into the single workspace writer. The App keeps
+  // pending text and outstanding saves across panel remounts.
+  $effect(() => onDraftChange?.(sql));
+
   const DRAFT_NOTICE_MS = 4000;
   let draftNotice = $state<string | null>(null);
   let draftNoticeTimer: ReturnType<typeof setTimeout> | null = null;
-  let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  let firstDraftEffectRun = true;
 
   onDestroy(() => {
     destroyed = true;
@@ -180,53 +175,14 @@
     return !destroyed && isCurrentSession(id);
   }
 
-  function showDraftNotice(message: string): void {
-    draftNotice = message;
+  export function showOversizeNotice(): void {
+    draftNotice = "Draft not saved: too large.";
     if (draftNoticeTimer !== null) clearTimeout(draftNoticeTimer);
     draftNoticeTimer = setTimeout(() => {
       draftNotice = null;
       draftNoticeTimer = null;
     }, DRAFT_NOTICE_MS);
   }
-
-  async function persistDraft(text: string): Promise<void> {
-    try {
-      await saveDraft(text);
-    } catch (e) {
-      if (!destroyed && toMessage(e).includes("draft text exceeds")) {
-        showDraftNotice("Draft not saved: too large.");
-      }
-    }
-  }
-
-  // SPRINT-029: New Query / Close Tab persist the empty draft IMMEDIATELY
-  // (not debounce-dependent) so no stale-restore window exists. The next
-  // debounced run for that same change is skipped to avoid a duplicate save.
-  let skipNextDraftDebounce = false;
-  $effect(() => {
-    const text = sql;
-    onDraftChange?.(text);
-    if (firstDraftEffectRun) {
-      // The mount run carries the restored/empty text — nothing to save.
-      firstDraftEffectRun = false;
-      return;
-    }
-    if (skipNextDraftDebounce) {
-      skipNextDraftDebounce = false;
-      return;
-    }
-    if (draftSaveTimer !== null) clearTimeout(draftSaveTimer);
-    draftSaveTimer = setTimeout(() => {
-      draftSaveTimer = null;
-      void persistDraft(text);
-    }, DRAFT_SAVE_DELAY_MS);
-    return () => {
-      if (draftSaveTimer !== null) {
-        clearTimeout(draftSaveTimer);
-        draftSaveTimer = null;
-      }
-    };
-  });
 
   // Surface result presence (completed or stale) so the shared availability
   // evaluator can gate `query.clear_result` honestly.
@@ -565,37 +521,15 @@
     mutationMsg = null;
   }
 
-  // SPRINT-029 `query.new` / `file.close_tab` (single-tab semantics): blank
-  // the editor, clear the result, and keep the blank stable against the
-  // object selection that is live right now (a later, different selection
-  // is an explicit prefill request and always prefills). The IMMEDIATE
-  // saveDraft("") is issued by the App dispatch (one code path for the
-  // connected and disconnected workspaces); the debounced mirror of this
-  // change is skipped so exactly one save happens. NEVER executes anything.
-  // The prefill guard is armed ONLY when a selection is live and the editor
-  // held text, and the draft effect reads `sql` first on every run, so both
-  // guards are genuinely once — no path lingers either across an unrelated
-  // selection or into a later edit's save.
+  // The App persists the blank immediately, even when disconnected.
+  // Suppress only the object selection live at the time of blanking.
   export function blankForNewQuery(): void {
-    if (draftSaveTimer !== null) {
-      clearTimeout(draftSaveTimer);
-      draftSaveTimer = null;
-    }
     if (selectedObject !== null && (sql !== "" || lastPrefill !== "")) {
       suppressPrefillForName = selectedObject.name;
     }
-    if (sql !== "") skipNextDraftDebounce = true;
     sql = "";
     lastPrefill = "";
     clearResult();
-  }
-
-  export function flushPendingDraft(): void {
-    onDraftChange?.(sql);
-    if (draftSaveTimer === null) return;
-    clearTimeout(draftSaveTimer);
-    draftSaveTimer = null;
-    void persistDraft(sql);
   }
 
   export function focusEditor(): void {
@@ -653,6 +587,9 @@
 
   {#if error}
     <p class="error" role="alert">{error}</p>
+  {/if}
+  {#if shutdownUnavailable}
+    <p class="error" role="alert">Draft protection is unavailable. Copy your SQL before closing.</p>
   {/if}
   {#if draftNotice}
     <p class="draft-notice" role="status">{draftNotice}</p>

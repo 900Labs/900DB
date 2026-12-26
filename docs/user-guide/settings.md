@@ -17,6 +17,6 @@ Drafts and Activity can contain SQL. Exports go to the folder you choose.
 
 The editor uses one draft across databases. On restart, the last saved text reopens when you connect. Check the database before pressing **Run**. Clearing Activity leaves your draft in place.
 
-Keep a separate copy of important edits. The app waits about half a second after typing before attempting a save. Quitting too soon, exceeding 64 KiB of UTF-8 text or a storage failure can leave an older draft on disk.
+Closing the main window or choosing **Quit** on macOS asks the editor to save pending changes immediately. If storage fails or your text exceeds 64 KiB, choose **Keep editing** to copy or shorten the text. Discarding unsaved edits leaves the last saved draft in place.
 
 The dialog is modal: focus is trapped inside while it is open, `Escape` closes it (an open inline confirmation consumes `Escape` first), and focus returns to the element that opened it.

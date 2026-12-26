@@ -8,6 +8,14 @@
 //! lockstep with `generate_handler!` in `src/main.rs`; `tests/boundary.rs`
 //! pins both sides plus the capability allowlist.
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/quit.m");
+        cc::Build::new()
+            .file("src/quit.m")
+            .flag("-fobjc-arc")
+            .compile("db900_quit");
+    }
+
     let manifest = tauri_build::AppManifest::new().commands(&[
         "connect_sqlite",
         "discover",
@@ -30,6 +38,8 @@ fn main() {
         "load_draft",
         "list_history",
         "clear_history",
+        "watch_draft_shutdown",
+        "resolve_draft_shutdown",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to run tauri-build");

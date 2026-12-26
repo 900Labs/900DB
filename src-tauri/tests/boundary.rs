@@ -116,6 +116,8 @@ mod verifier {
         "allow-load-draft",
         "allow-list-history",
         "allow-clear-history",
+        "allow-watch-draft-shutdown",
+        "allow-resolve-draft-shutdown",
     ];
 
     /// The custom `#[tauri::command]` handlers registered in `main.rs` via
@@ -155,6 +157,8 @@ mod verifier {
         "load_draft",
         "list_history",
         "clear_history",
+        "watch_draft_shutdown",
+        "resolve_draft_shutdown",
     ];
 
     /// Tauri generates `core:default` from its built-in plugin list.
@@ -756,6 +760,8 @@ fn registered_command_surface_is_documented_and_matches() {
         "load_draft",
         "list_history",
         "clear_history",
+        "watch_draft_shutdown",
+        "resolve_draft_shutdown",
     ];
     assert_eq!(
         verifier::REGISTERED_COMMANDS,
@@ -766,6 +772,21 @@ fn registered_command_surface_is_documented_and_matches() {
     // The build.rs app manifest must list exactly the same commands (the
     // ACL generation source of truth). A drift here means the runtime ACL
     // and the inventory disagree.
+    let main = include_str!("../src/main.rs");
+    let handlers = main
+        .split_once("tauri::generate_handler![")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    let registered: Vec<_> = handlers
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.rsplit("::").next().unwrap())
+        .collect();
+    assert_eq!(registered, expected, "the native handler inventory drifted");
     let build_script = include_str!("../build.rs");
     for command in expected {
         let quoted = format!("\"{command}\"");
@@ -811,6 +832,8 @@ fn command_allow_permission(command: &str) -> &str {
         "load_draft" => "allow-load-draft",
         "list_history" => "allow-list-history",
         "clear_history" => "allow-clear-history",
+        "watch_draft_shutdown" => "allow-watch-draft-shutdown",
+        "resolve_draft_shutdown" => "allow-resolve-draft-shutdown",
         other => panic!("unmapped command {other}; update the slug table"),
     }
 }
@@ -841,6 +864,8 @@ fn command_deny_permission(command: &str) -> &str {
         "load_draft" => "deny-load-draft",
         "list_history" => "deny-list-history",
         "clear_history" => "deny-clear-history",
+        "watch_draft_shutdown" => "deny-watch-draft-shutdown",
+        "resolve_draft_shutdown" => "deny-resolve-draft-shutdown",
         other => panic!("unmapped command {other}; update the slug table"),
     }
 }

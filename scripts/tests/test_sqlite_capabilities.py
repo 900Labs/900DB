@@ -67,6 +67,9 @@ class SQLiteCapabilityTests(unittest.TestCase):
             ("show the saved Activity count", "show a cloud count"),
             ("Saving is best effort.", "Saving is guaranteed."),
             ("shared across SQLite files", "stored per file"),
+            ("macOS Quit wait", "Quit on every platform wait"),
+            ("offer to keep editing", "discard all edits"),
+            ("A force quit can still lose edits.", "Every force quit saves your draft."),
             ("| Draft restore on startup |", "| Draft restore on startup | Disabled |\n| Draft restore on startup |"),
             ("| Settings dialog |", "| More drafts | Unlimited |\n| Settings dialog |"),
         ):

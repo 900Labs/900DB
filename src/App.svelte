@@ -1,6 +1,8 @@
 <script lang="ts">
   import { modalSurface, cycleDialog } from "./lib/modal";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import { isTauri } from "@tauri-apps/api/core";
+  import { createDraftWriter } from "./lib/draft-writer";
   import { RENDERER_BOUNDARY_VERSION } from "./app/boundary";
   import ConnectScreen from "./components/ConnectScreen.svelte";
   import BrowseSidebar from "./components/BrowseSidebar.svelte";
@@ -17,7 +19,8 @@
     requestChangeSession,
     leaveChangeSession,
     loadDraft,
-    saveDraft,
+    watchDraftShutdown,
+    resolveDraftShutdown,
     clearHistory,
   } from "./lib/ipc";
   import type { ObjectInfo, SessionInfo } from "./lib/ipc";
@@ -119,6 +122,15 @@
   // mount.
   let draft = $state<string | null>(null);
   let draftLoaded = $state(false);
+  const draftWriter = createDraftWriter(() => queryPanel?.showOversizeNotice());
+  onDestroy(draftWriter.stopTimer);
+
+  let shutdownUnavailable = $state(false);
+  let shutdownDialog: HTMLDialogElement;
+  let keepEditing = $state<HTMLButtonElement | null>(null);
+  let shutdownToken = $state<number | null>(null);
+  let cancelledToken: number | null = null;
+  let shutdownPhase = $state<"saving" | "failed" | "responding">("saving");
   // The Query empty state identifies the untouched draft restored at startup.
   let draftRestored = $state(false);
   let activityOpen = $state(false);
@@ -148,7 +160,7 @@
   }
   let inspectorTarget = $state<InspectorTarget | null>(null);
 
-  let overlayOpen = $derived(paletteOpen || settingsOpen || inspectorTarget !== null ||
+  let overlayOpen = $derived(shutdownToken !== null || paletteOpen || settingsOpen || inspectorTarget !== null ||
     discardConfirmOpen || contextMenu !== null);
 
   // Opening an object can start Browse while Query is still waiting for a
@@ -246,7 +258,7 @@
   }
 
   function setSession(next: SessionInfo | null): void {
-    queryPanel?.flushPendingDraft();
+    if (session !== null) void draftWriter.flush();
     session = next;
     selected = null;
     cachedObjects = [];
@@ -386,8 +398,11 @@
   }
 
   function onDraftChange(text: string): void {
-    if (text !== untrack(() => draft)) draftRestored = false;
+    // Mounting the editor after restore or reconnect is not an edit.
+    if (text === (untrack(() => draft) ?? "")) return;
+    draftRestored = false;
     draft = text;
+    draftWriter.edit(text);
   }
 
   // Load the draft ONCE at startup. The restored text seeds the query editor
@@ -569,15 +584,6 @@
   // only IPC is the immediate best-effort saveDraft(""). Non-empty editor
   // text asks the inline discard confirm first; Cancel (or Escape) leaves
   // editor, result, and draft completely untouched.
-  async function persistDraftNow(text: string): Promise<void> {
-    try {
-      await saveDraft(text);
-    } catch {
-      // Best-effort like the debounced save: "" never exceeds the native
-      // ceiling; a store failure keeps the in-memory draft.
-    }
-  }
-
   function beginBlankQuery(): void {
     if (discardConfirmOpen) return;
     if (queryPanel?.isReviewDialogOpen() === true) return;
@@ -598,7 +604,8 @@
     queryPanel?.blankForNewQuery();
     draft = "";
     draftRestored = false;
-    void persistDraftNow("");
+    draftWriter.edit("");
+    void draftWriter.flush();
     const el = discardSavedFocus;
     discardSavedFocus = null;
     if (el && el.isConnected) queueMicrotask(() => el.focus());
@@ -895,6 +902,16 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
+    if (shutdownToken !== null) {
+      cycleDialog(event, shutdownDialog);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        respondToFailure(false);
+      } else if (event.ctrlKey || event.metaKey || ["F1", "F6", "F10"].includes(event.key)) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (event.defaultPrevented || event.isComposing || paletteOpen) return;
     // While the context menu, the mutation review dialog, the draft-discard
     // confirm, the Settings dialog, or the value inspector is open it owns
@@ -1002,11 +1019,93 @@
     document.getElementById("main-content")?.focus();
   }
 
+  // Use the browser's top layer so even an existing review or settings
+  // dialog is inert. Stay modal until the shell actually closes the window.
+  async function requestShutdown(token: number): Promise<void> {
+    // A repeat may have been queued on the channel before the cancel
+    // acknowledgement reached us. Do not reopen an answered prompt.
+    if (!Number.isSafeInteger(token) || token <= 0) return;
+    if (token === shutdownToken || token === cancelledToken) return;
+    shutdownToken = token;
+    shutdownPhase = "saving";
+    if (!shutdownDialog.open) shutdownDialog.showModal();
+    // Include an input event from the current turn before testing dirty state.
+    await tick();
+    const saved = await draftWriter.flush();
+    if (shutdownToken !== token) return;
+    if (saved) {
+      await answerShutdown(token, true);
+    } else {
+      shutdownPhase = "failed";
+      await tick();
+      keepEditing?.focus();
+    }
+  }
+
+  function respondToFailure(allow: boolean): void {
+    if (shutdownToken !== null && shutdownPhase === "failed") {
+      void answerShutdown(shutdownToken, allow);
+    }
+  }
+
+  async function answerShutdown(token: number, allow: boolean): Promise<void> {
+    shutdownPhase = "responding";
+    try {
+      await resolveDraftShutdown(token, allow);
+      if (allow) return;
+      if (token === shutdownToken) cancelledToken = token;
+    } catch {
+      if (token === shutdownToken) showStatus("Could not close. Try again.");
+    }
+    // A fresh Close may already be waiting before the cancel reply arrives.
+    if (token !== shutdownToken) return;
+    shutdownToken = null;
+    shutdownDialog.close();
+  }
+
+  async function initializeDraft(): Promise<void> {
+    if (isTauri()) {
+      try {
+        await watchDraftShutdown((token) => void requestShutdown(token));
+      } catch {
+        shutdownUnavailable = true;
+      }
+    }
+    await restoreDraft();
+  }
+
   probeHelpInstalled();
-  void restoreDraft();
+  void initializeDraft();
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} onfocusin={onWindowFocusIn} />
+
+<dialog
+  class="shutdown-dialog"
+  bind:this={shutdownDialog}
+  aria-labelledby="shutdown-title"
+  aria-describedby={shutdownPhase === "failed" ? "shutdown-help" : undefined}
+  oncancel={(event) => {
+    event.preventDefault();
+    respondToFailure(false);
+  }}
+>
+  {#if shutdownPhase === "failed"}
+    <h2 id="shutdown-title">Draft not saved</h2>
+    <p id="shutdown-help">
+      Your changes could not be saved. If you close now, you will lose them.
+      Keep editing to copy your SQL or shorten it to 64 KiB. If you disconnected, reopen a database to see the editor.
+    </p>
+    <div class="confirm-actions">
+      <button type="button" bind:this={keepEditing} onclick={() => respondToFailure(false)}>
+        Keep editing
+      </button>
+      <button type="button" onclick={() => respondToFailure(true)}>Discard unsaved changes and close</button>
+    </div>
+  {:else}
+    <p id="shutdown-title" role="status">{shutdownPhase === "saving" ? "Checking draft…" : "Please wait…"}</p>
+  {/if}
+</dialog>
 
 <a class="skip-link" href="#main-content" onclick={focusMain}>
   Skip to main content
@@ -1087,6 +1186,9 @@
 {#if session === null}
   <ConnectScreen busy={connecting} error={connectError} onOpen={reopenConnection} />
   <footer class="statusbar" data-region="footer">
+    {#if statusMessage}
+      <span class="status" role="status">{statusMessage}</span>
+    {/if}
     <span class="muted">Renderer boundary v{RENDERER_BOUNDARY_VERSION}</span>
   </footer>
 {:else}
@@ -1172,6 +1274,7 @@
                   {isCurrentSession}
                   initialDraft={draft}
                   {draftRestored}
+                  {shutdownUnavailable}
                   onRequestChangeSession={() => void changeMode(true)}
                   onReviewOpen={prepareReview}
                   selectedObject={selected}
@@ -1515,6 +1618,27 @@
     z-index: 25;
     background: rgba(0, 0, 0, 0.5);
   }
+  .shutdown-dialog {
+    width: min(28rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+    box-sizing: border-box;
+    background: #0f172a;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 0.5rem;
+    font: 1rem system-ui, sans-serif;
+    overflow-wrap: anywhere;
+  }
+  .shutdown-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.6);
+  }
+  .shutdown-dialog h2 {
+    margin: 0;
+    font-size: 1.15rem;
+  }
+  .shutdown-dialog .confirm-actions {
+    flex-wrap: wrap;
+  }
   .confirm-dialog {
     position: fixed;
     top: clamp(3.5rem, 20vh, 24vh);
@@ -1565,7 +1689,7 @@
   }
 
   @media (forced-colors: active) {
-    .confirm-dialog {
+    .confirm-dialog, .shutdown-dialog {
       border: 1px solid CanvasText;
     }
     .confirm-actions button {
