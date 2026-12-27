@@ -36,14 +36,7 @@
   import SettingsDialog from "./components/SettingsDialog.svelte";
   import ValueInspector from "./components/ValueInspector.svelte";
 
-  interface HelpTopic {
-    title: string;
-    location: string;
-  }
-
-  // Bounded help-topic cache: at most this many titles from the local search
-  // index ever enter renderer state.
-  const HELP_TOPIC_CAP = 500;
+  import { decodeHelpIndex, mapHelpTopics, type HelpTopic } from "./lib/help-topics";
 
   // Transient statusbar message lifetime (ms). The message is a fixed string
   // — never cell values, query text, or object data.
@@ -676,38 +669,8 @@
     showStatus(ok ? COPY_FORM_STATUS[form] : "Copy failed.");
   }
 
-  // Map the local help search index to palette topics. The index (bundled
-  // asset, treated as untrusted input) uses directory locations; each page
-  // entry maps to its bundled `help/...index.html` path, which the native
-  // `help_open` validator re-checks before any window opens. Anchor-only and
-  // home entries are skipped; the cache is capped at HELP_TOPIC_CAP.
-  function mapHelpTopics(docs: unknown[]): HelpTopic[] {
-    const out: HelpTopic[] = [];
-    for (const doc of docs) {
-      if (out.length >= HELP_TOPIC_CAP) break;
-      if (typeof doc !== "object" || doc === null) continue;
-      const location = (doc as { location?: unknown }).location;
-      const title = (doc as { title?: unknown }).title;
-      if (typeof location !== "string" || typeof title !== "string") continue;
-      if (location === "" || location.includes("#")) continue;
-      const page = location.endsWith("/")
-        ? `help/${location}index.html`
-        : location.endsWith(".html")
-          ? `help/${location}`
-          : null;
-      if (page === null) continue;
-      out.push({ title, location: page });
-    }
-    return out;
-  }
-
-  // Probe ONCE at startup whether the embedded offline help package is
-  // installed (a same-origin fetch of the local bundle asset — never a
-  // database or network request), and cache the result in state. When the
-  // package is present, fetch the local search index ONCE and cache its page
-  // titles for the palette; any failure leaves no help section (honest
-  // absence). Palette/menu discovery is cached-only: opening them fetches
-  // nothing.
+  // The dev server can gain or lose an embed between launches. Probe it
+  // once at startup. Palette and menu interaction use the cached result.
   async function probeHelpInstalled(): Promise<void> {
     try {
       const response = await fetch("help/index.html");
@@ -1074,7 +1037,13 @@
     await restoreDraft();
   }
 
-  probeHelpInstalled();
+  const bundledHelp = document.head.querySelector<HTMLMetaElement>('meta[name="900db-help"]');
+  if (bundledHelp) {
+    helpInstalled = bundledHelp.content !== "";
+    helpTopics = decodeHelpIndex(bundledHelp.content);
+  } else {
+    probeHelpInstalled();
+  }
   void initializeDraft();
 </script>
 

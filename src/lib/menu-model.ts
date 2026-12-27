@@ -64,9 +64,8 @@ export interface AvailabilityContext {
   sessionClosing?: boolean;
   queryReady?: boolean;
   /**
-   * Whether the embedded offline help package is installed (probed once at
-   * startup via a same-origin bundle fetch; cached). Gates `help.open_local`
-   * only — the command is app-level and never requires a connection.
+   * Whether offline help is installed, from the build metadata or a single
+   * local probe on the dev server. Opening help requires no connection.
    */
   helpInstalled: boolean;
   /**

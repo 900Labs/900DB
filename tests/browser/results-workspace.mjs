@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { after, before, test } from "node:test";
 import axe from "axe-core";
@@ -43,6 +43,7 @@ async function connectedPage(t, connect = true, delayDraft = false) {
     let offset = 0;
     window.exportStatus = "cancelled";
     window.starts = 0;
+    window.helpOpens = [];
     Object.defineProperty(navigator, "clipboard", {
       value: {
         writeText: async (value) => {
@@ -67,6 +68,9 @@ async function connectedPage(t, connect = true, delayDraft = false) {
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
         switch (cmd) {
+          case "help_open":
+            window.helpOpens.push(args.page);
+            return;
           case "watch_draft_shutdown": {
             const receive = callbacks[args.channel.id];
             let index = 0;
@@ -137,6 +141,49 @@ async function connectedPage(t, connect = true, delayDraft = false) {
   await page.locator("textarea.sql").waitFor();
   return page;
 }
+
+test("built palette uses cached titles and F1 follows the bundled help state", async (t) => {
+  const page = await connectedPage(t, false);
+  const installed = existsSync("dist/help/index.html");
+  const index = "dist/help/search/search_index.json";
+  let indexed = false;
+  if (installed && existsSync(index)) {
+    const raw = readFileSync(index, "utf8");
+    try {
+      const docs = JSON.parse(raw)?.docs;
+      indexed = Array.isArray(docs) && docs.some(
+        (doc) => doc?.location === "development/performance-budget/" && doc.title === "Performance budget",
+      );
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("combobox", { name: /Search commands/ });
+  await search.fill("Performance budget");
+  const topic = page.getByRole("option", { name: "Performance budget", exact: true });
+  if (indexed) {
+    await topic.waitFor();
+    await search.press("Enter");
+    await page.waitForFunction(() => window.helpOpens.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.helpOpens), [
+      "help/development/performance-budget/index.html",
+    ]);
+  } else {
+    assert.equal(await topic.count(), 0);
+    await search.press("Escape");
+  }
+  await search.waitFor({ state: "hidden" });
+  await page.keyboard.press("F1");
+  const expected = indexed ? ["help/development/performance-budget/index.html"] : [];
+  if (installed) {
+    expected.push(null);
+    await page.waitForFunction((n) => window.helpOpens.length === n, expected.length);
+  }
+  assert.deepEqual(await page.evaluate(() => window.helpOpens), expected);
+  assert.deepEqual(await page.evaluate(() => performance.getEntriesByType("resource")
+    .filter((e) => new URL(e.name).pathname.startsWith("/help/")).map((e) => e.name)), []);
+});
 
 async function openGrid(page, pane) {
   if (pane === "Query") {
@@ -2080,12 +2127,19 @@ test("palette isolates shortcuts and pointer input, Settings wraps reverse Tab",
   await editor.focus();
   await page.keyboard.press("Control+k");
   const input = page.getByRole("combobox", { name: /Search commands/ });
-  await page.keyboard.press("End");
-  assert.ok(await input.evaluate((el) => {
-    const option = document.getElementById(el.getAttribute("aria-activedescendant")).getBoundingClientRect();
-    const list = document.getElementById(el.getAttribute("aria-controls")).getBoundingClientRect();
-    return option.top >= list.top && option.bottom <= list.bottom;
-  }), "the highlighted command stays in view");
+  for (const key of ["End", "Home"]) {
+    await page.keyboard.press(key);
+    const visible = await input.evaluate((el, direction) => {
+      const current = document.getElementById(el.getAttribute("aria-activedescendant"));
+      const list = document.getElementById(el.getAttribute("aria-controls"));
+      const options = list.querySelectorAll('[role="option"]');
+      const target = direction === "Home" ? options[0] : options[options.length - 1];
+      const option = current.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      return current === target && option.top >= bounds.top && option.bottom <= bounds.bottom;
+    }, key);
+    assert.ok(visible, key + " keeps the highlighted command in view");
+  }
   await input.fill("Run current");
   for (const key of ["F6", "F1", "F10", "Control+o", "Control+Enter", "Meta+Enter", "Control+t"]) {
     await page.keyboard.press(key);

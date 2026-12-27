@@ -317,6 +317,7 @@
   .palette-listbox {
     margin: 0;
     padding: 0.25rem 0;
+    scroll-padding-block: 0.25rem;
     list-style: none;
     max-height: 45vh;
     overflow-y: auto;

@@ -182,6 +182,8 @@ Cancel while the second pull is running. The first 100 rows should stay visible.
 
 ## Canonical workflow fixture
 
+Before connecting, [measure disconnected idle and input](performance-budget.md#measure-disconnected-idle-and-input) in a separate fresh profile. Check CPU and RSS independently.
+
 For each supported engine/version, prove:
 
 1. Connect with valid secure settings; classify DNS/TLS/auth/permission failures.

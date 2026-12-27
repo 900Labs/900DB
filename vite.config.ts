@@ -1,10 +1,28 @@
+import { readFileSync, statSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
+import { encodeHelpIndex } from "./src/lib/help-topics";
+
 const TAURI_DEV_PORT = 1420;
+
+function bundledHelp(): string {
+  const isFile = (name: string) => statSync(name, { throwIfNoEntry: false })?.isFile();
+  if (!isFile("public/help/index.html")) return "";
+  const index = "public/help/search/search_index.json";
+  return encodeHelpIndex(isFile(index) ? readFileSync(index, "utf8") : "");
+}
 
 export default defineConfig({
   plugins: [
+    {
+      name: "bundled-help-titles",
+      apply: "build",
+      transformIndexHtml() {
+        // Leave the full offline search index in the help window's assets.
+        return [{ tag: "meta", attrs: { name: "900db-help", content: bundledHelp() } }];
+      },
+    },
     svelte({
       dynamicCompileOptions({ compileOptions, environment }) {
         // Vitest's default pool compiles components with `generate: 'server'`

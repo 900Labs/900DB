@@ -3,7 +3,8 @@
 // Installed in-app help renderer wiring (SPRINT-020 / M1-13 first slice).
 //
 // DOM-level proof over the REAL App shell (mounted with Svelte 5 `mount`)
-// with the IPC module mocked: the startup probe (same-origin bundle fetch)
+// with the IPC module mocked. A production build uses embedded metadata.
+// On the dev server the startup probe (same-origin bundle fetch)
 // caches `helpInstalled`, the Help menu item flips enabled/disabled with the
 // honest reason, `help.open_local` dispatch reaches the mocked `openHelp`,
 // F1 shares the same path (inert when the package is absent), and menu
@@ -95,10 +96,26 @@ describe("installed help wiring (App shell)", () => {
   let app: { root: HTMLElement; cleanup: () => void };
 
   afterEach(() => {
+    document.head.querySelector('meta[name="900db-help"]')?.remove();
     app.cleanup();
     document.body.innerHTML = "";
     vi.unstubAllGlobals();
     ipc.openHelp.mockClear();
+  });
+
+  it.each([true, false])("packaged F1 needs no fetch, help installed %s", async (installed) => {
+    const meta = document.createElement("meta");
+    meta.name = "900db-help";
+    meta.content = installed ? "[]" : "";
+    document.head.append(meta);
+    const fetchMock = stubFetch(() => Promise.resolve({ ok: !installed }));
+    app = mountApp();
+    await flush();
+    pressF1();
+    expect(ipc.openHelp).toHaveBeenCalledTimes(installed ? 1 : 0);
+    const item = await openHelpMenu();
+    expect(item.getAttribute("aria-disabled")).toBe(String(!installed));
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("probe success: help.open_local is enabled and dispatches to openHelp", async () => {

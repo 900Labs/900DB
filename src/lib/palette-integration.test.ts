@@ -48,6 +48,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock("./ipc", () => ipc);
 
 import App from "../App.svelte";
+import { encodeHelpIndex } from "./help-topics";
 import type { ObjectInfo } from "./ipc";
 
 interface ResponseLike {
@@ -168,6 +169,7 @@ describe("command palette App wiring", () => {
   let app: { root: HTMLElement; cleanup: () => void };
 
   afterEach(() => {
+    document.head.querySelector('meta[name="900db-help"]')?.remove();
     app.cleanup();
     document.body.innerHTML = "";
     vi.unstubAllGlobals();
@@ -240,6 +242,23 @@ describe("command palette App wiring", () => {
     expectZeroInvokes();
     expect(fetchMock, "no fetch beyond the startup probe").toHaveBeenCalledTimes(1);
     expect(dialog(), "palette closes after executing a command").toBeNull();
+  });
+
+  it("opens a packaged help topic without a startup or palette fetch", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "900db-help";
+    const docs = [{ location: "guide/", title: "Local guide" }];
+    meta.content = encodeHelpIndex(JSON.stringify({ docs }));
+    document.head.append(meta);
+    const fetchMock = stubFetch(probeOnly(false));
+    app = mountApp();
+    await settle();
+    await openPalette();
+    await paletteType("local guide");
+    await paletteKey("Enter");
+    expect(ipc.openHelp).toHaveBeenCalledTimes(1);
+    expect(ipc.openHelp).toHaveBeenCalledWith("help/guide/index.html");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("help topic entry performs exactly one help_open invoke with the validated page", async () => {

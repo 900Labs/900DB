@@ -67,6 +67,20 @@ The viewport is 1024 × 700 CSS pixels. WKWebView runs in a visible window at th
 
 Compare RSS changes from the connected baseline to the sampled peak and the ten-second idle endpoint. Inspect the content process, host, helpers, Node driver, and native worker separately. Process RSS sums can count shared pages more than once. The reports record the WKWebView helper PIDs the host identifies and macOS physical footprint where available at checkpoints. Forced Chromium garbage collection and its before-and-after snapshots follow the primary observation window. These runs exercise a development harness. Packaged Tauri IPC and hardware qualification require their own measurements.
 
+## Measure disconnected idle and input
+
+Use a fresh profile and a visible packaged release build. Record the OS, app revision, window dimensions and display scale. Keep the app in front and avoid concurrent builds. Repeat with a fresh process and profile. Alternate the order when comparing builds.
+
+1. Identify the host and its WebView helpers as in the [export procedure](#measure-sqlite-export-memory). Sample each process at the same intervals and check that its identity stays the same. Record the actual sample gaps. Exclude test tools.
+2. Once the main window and helpers are ready, leave the app disconnected and untouched for 60 seconds. Report the median of the summed RSS readings over the final two seconds. Compare with 180 MiB. Report each process separately too. Shared pages can count more than once.
+3. For the same minute, add the changes in user and system CPU time for all those processes. Convert the counters to seconds, divide by elapsed seconds and multiply by 100. One fully occupied core is 100%. Compare the mean with 1%.
+4. To investigate a footprint peak, use a separate phase for each action. Before using accessibility automation, open the command palette with the keyboard. Leave the search field focused, then dismiss the palette. In a fresh session, inspect the disconnected window, open a disposable database, focus the SQL editor, type a query, open Save and cancel. Hold each state for at least five seconds.
+5. For each phase record peak and final readings, including the GPU process where available. Check whether a rise starts before Save, persists while a field has focus or falls after focus moves. Verify cancellation, unchanged source data, empty Activity and no output files.
+
+Keep physical footprint separate from RSS. A helper's footprint alone cannot identify a graphics allocation. A diagnostic build with a single input can test whether focus reproduces a peak. Keep these controls separate from the stock app's budget results.
+
+The packaged app caches up to 500 page titles and local paths for the command palette at build time. The main window can open the palette without loading the full search index. The help window keeps the full index for offline search. The development server still checks for installed help at startup.
+
 ## Measure SQLite export memory
 
 Use an unmodified packaged release build with a fresh profile and a disposable [sample inventory](../getting-started/first-connection.md). Export the [million-row query](test-strategy.md#slow-browse-and-export-in-the-desktop-app) through **Export query SQL** and the native Save panel. Give each file a new name. Skip the preview.
