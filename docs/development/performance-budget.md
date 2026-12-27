@@ -67,6 +67,19 @@ The viewport is 1024 × 700 CSS pixels. WKWebView runs in a visible window at th
 
 Compare RSS changes from the connected baseline to the sampled peak and the ten-second idle endpoint. Inspect the content process, host, helpers, Node driver, and native worker separately. Process RSS sums can count shared pages more than once. The reports record the WKWebView helper PIDs the host identifies and macOS physical footprint where available at checkpoints. Forced Chromium garbage collection and its before-and-after snapshots follow the primary observation window. These runs exercise a development harness. Packaged Tauri IPC and hardware qualification require their own measurements.
 
+## Measure SQLite export memory
+
+Use an unmodified packaged release build with a fresh profile and a disposable [sample inventory](../getting-started/first-connection.md). Export the [million-row query](test-strategy.md#slow-browse-and-export-in-the-desktop-app) through **Export query SQL** and the native Save panel. Give each file a new name. Skip the preview.
+
+1. Identify the app process and the WebView helpers it owns. On macOS, include WebContent, GPU and Networking. Recheck ownership around each export. If a process disappears or changes, repeat the run with verified attribution. Keep the driver, sampler and unrelated browser processes out of the totals.
+2. Sample resident memory often enough to observe several writes to each temporary file. Aim for 10 ms between samples and record actual gaps. Sum the processes at each sample before finding the peak. Summing separate process peaks can overstate simultaneous use. Shared pages can also count more than once.
+3. Record idle RSS after 60 seconds with no connection. Open the inventory read-only and record a second baseline after 10 seconds. Use the median of the final two seconds for each baseline. Keep the same baselines across repeated exports.
+4. Export CSV, NDJSON, NDJSON and CSV in that order. Repeat in a fresh session with the formats reversed. Measure from editor and format setup through 10 seconds after each result. Also record the peak while the temporary file contains data and the final idle level after 60 seconds.
+5. Compare peak RSS growth with the 80 MiB target. Report both the change from disconnected idle and the change from connected idle. Record absolute peak and idle RSS as well. If the OS provides a separate physical footprint counter, report it alongside RSS. Keep the metrics separate.
+6. Repeat the same preparation and cancel Save before writing. Compare this control with the export peaks to help distinguish UI costs from streaming. For every completed export, compare all one million rows, types and byte counts with an independently generated file. Check the source digest, Activity and output folder after each run and after quitting. Cancelled saves should leave no file.
+
+The writer allocation test covers part of the workload. Qualification requires whole-app evidence on the physical target. Sampled peaks can miss short spikes.
+
 ## Design consequences
 
 - System WebView rather than bundled Chromium.

@@ -191,7 +191,7 @@ For each supported engine/version, prove:
 5. Run a valid and invalid native query.
 6. Cancel a deliberately slow operation and prove the connection is safe to reuse or discarded.
 7. Enforce client safe mode and server least privilege.
-8. Export 1,000,000 records with bounded memory and correct cancel/partial-file behavior.
+8. Export 1,000,000 records. [Measure whole-app memory growth](performance-budget.md#measure-sqlite-export-memory), then test cancellation and partial-file cleanup separately.
 9. Reconnect/restart without replay.
 
 ### Local Browse checks
