@@ -34,6 +34,19 @@ Use a fresh profile on an isolated test machine with no route to the internet. R
 
 Fail the check for any unexpected DNS lookup or outbound request, even if it was blocked. Investigate contact with a local resolver separately from a confirmed lookup. Missing coverage leaves the result inconclusive. Process restrictions and periodic socket samples alone cannot prove the [network egress requirement](../reference/network-egress.md).
 
+## Native SQLite write confirmations
+
+Use a stock build with a fresh profile and two disposable copies of the [sample inventory](../getting-started/first-connection.md). Give them the same filename in different directories. Record both paths privately and hash both files. Use the actual file picker and operating-system dialogs. Check the files from a separate read-only SQLite connection while each prompt is open and again after the result.
+
+1. Open one copy. Check **read-only**, request write mode and decline. The mode and both files must stay unchanged. Request it again, check the filename and accept. The session should now show **read-write**.
+2. Review `DELETE FROM items;` on the disposable copy. Check the exact SQL, engine, classification, autocommit note and destructive warning. Confirm must stay disabled with an empty or incorrect verb. Type `DELETE` and choose **Confirm**. Check the full path, SQL and warning in the native prompt, then **cancel**. Neither file should change. Activity should have no entry.
+3. Review `UPDATE items SET id=2 WHERE id=1;`. Verify the full path and exact statement before accepting. Expect a constraint failure and one failed write in Activity. Compare both files with their original hashes.
+4. Start a fresh review for `UPDATE items SET quantity=quantity+1 WHERE id=1;`. Confirm the path and SQL again. Expect one affected row. Only the first item in the selected file should change, from quantity 2 to 3.
+5. Review `CREATE INDEX items_qty ON items(quantity);`. Check the destructive warning and typed `CREATE` requirement. Confirm the full path and SQL. Expect a schema change message without a row count. Verify the index in the selected file only.
+6. Return to read-only mode, quit and reopen the same copy. Check that the restored draft has not run. Verify all 150 rows in each file, the index, the unchanged second file and the three Activity outcomes in order. Run `PRAGMA integrity_check` on both files from the separate connection.
+
+Stop if the exact target or statement differs. Keep the [review and cancellation checks](../user-guide/schema-safety.md) separate from tests that simulate native approval.
+
 ## macOS WebView page zoom
 
 On macOS with a graphical session and the Swift toolchain, run this optional test from the project root.

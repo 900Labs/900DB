@@ -42,7 +42,7 @@ Wait for the result. SQLite can finish a write or report a lock error before can
 
 ### Enabling write mode
 
-While the session is read-only, the review dialog offers "Enable write mode…". Elevation is session-scoped:
+While the session is read-only, the review dialog offers **Enable write mode…**. The first operating-system warning identifies the file by name. Accepting it enables writes for this session. It does not approve a statement. If two files have the same name, check the full path in the separate statement confirmation before proceeding.
 
 - Database → "Request change session" (or the read-only status-bar toggle) asks the native core to reopen the connection read-write; an **operating-system warning dialog** is the confirmation. Elevation never persists: closing the session, disconnecting, or opening a new connection always starts read-only again.
 - Database → "Leave change session" (or the read-write status-bar toggle) returns the session to read-only.
