@@ -46,7 +46,9 @@ Canonical Extended JSON for MongoDB is planned. There is no MongoDB adapter in t
 
 ## File safety
 
-Choose a fresh filename in a folder you trust. A read-only session can still write an export file. The operating system handles overwrite confirmation, and a successful export replaces the selected file.
+Choose a fresh filename in a folder you trust. A read-only session can still write an export file. If the file already exists, check the filename and folder in the operating system’s overwrite warning. A successful export replaces the selected file.
+
+On macOS, choosing **Cancel** in the replacement warning can return you to the Save dialog. Choose a different name to keep both files, or click **Cancel** in Save to stop the export. Look for **Export cancelled.** before leaving the workspace.
 
 900DB refuses to replace any SQLite database open in this app instance, the workspace database or their `-journal`, `-wal` and `-shm` files. It checks the destination again just before saving the completed file. If you see `[export_protected_destination]`, choose a different name. Closed databases and files open only in other apps can still be overwritten.
 

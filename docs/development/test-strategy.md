@@ -218,6 +218,19 @@ Compare the files for a 1,001-row query and a wide query that crosses the previe
 
 Run `node --test tests/browser/results-workspace.mjs` after building the renderer. Keep an older preview visible while editing the SQL. Check that the selected format and current SQL reach the export command. On a filtered Browse page, verify that export stays unavailable. Repeat with real SQLite files in the desktop app to check actual output.
 
+### Native Save and overwrite confirmations
+
+Use an unmodified packaged app, a fresh profile and a private folder containing only disposable test files. Repeat with CSV and NDJSON. Create a new [sample inventory](../getting-started/first-connection.md) for each trial. Record its digest. Prepare an existing report and an unrelated sibling such as `report.csv.part`, both with known contents.
+
+1. Open the sample read-only. Enter `SELECT id, name, quantity FROM items ORDER BY id LIMIT 3;` in Query. Use **Export query SQL** without running a preview. Check the suggested filename and cancel Save. Expect **Export cancelled.** and no new file.
+2. Export to a fresh name. Compare all three rows and the reported byte count against the file. Keep this file as the reference for that format.
+3. Choose the existing report. Check the name and folder in the native overwrite warning and verify that the report is still intact. Decline replacement. If the Save dialog remains open, cancel that dialog too. Check the cancellation message and the original files.
+4. Enter `SELECT zeroblob(4) UNION ALL SELECT zeroblob(65537);`. Confirm replacement of the disposable report. Expect a cell limit error on the second row. The previous report must remain intact.
+5. Restore the three-row SQL. For the protection check only, select the open disposable inventory as the destination. Verify its identity before confirming replacement. Expect `[export_protected_destination]` and the original database digest.
+6. Start a new export to the report. Confirm replacement and compare the completed file byte for byte with the fresh export. Check the row and byte counts again, then quit and recheck the files.
+
+At each step verify the source, unrelated sibling and all directory entries, including hidden files. Check that no export added an Activity entry or left a temporary file. Record the platform and any dialog differences. Keep scripted picker tests and the separate disk-full check distinct from this evidence.
+
 ### Full export destination
 
 Run this check manually on a disposable disk image with a hard size limit. Never fill the system drive or a shared volume. Keep the synthetic SQLite database, workspace and logs on a separate filesystem. Verify the mount, its backing image and the size limit before reserving any space. Stop if any check fails.
