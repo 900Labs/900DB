@@ -235,11 +235,16 @@ At each step verify the source, unrelated sibling and all directory entries, inc
 
 Run this check manually on a disposable disk image with a hard size limit. Never fill the system drive or a shared volume. Keep the synthetic SQLite database, workspace and logs on a separate filesystem. Verify the mount, its backing image and the size limit before reserving any space. Stop if any check fails.
 
+Use the [native Save procedure](#native-save-and-overwrite-confirmations) with the unmodified packaged app. Keep the same session open from the failed export through recovery. For an existing destination, verify its name, folder and original contents while the replacement warning is open. Choose **Replace** only for the disposable report.
+
 1. Give the image enough room for the largest complete file. For example, use a 192 MiB image and the [million-row query](#slow-browse-and-export-in-the-desktop-app). Export CSV and typed NDJSON separately. Verify all rows, types and byte counts. Record each file’s digest and move the controls off the image.
 2. For each format, test both a new filename and an existing file with known contents. Add an unrelated sibling such as `report.csv.part`. Record every entry in the output folder, including hidden files, and hash the source database.
-3. Reserve space elsewhere on the image with a bounded file. Leave about 1 MiB free so streaming can start. Choose **Export query SQL**. Confirm that the temporary file received data and the filesystem reported a full volume during writing. The alert should read `export write failed [export_io]` without a path or a success message.
+3. Reserve space elsewhere on the image with a bounded file. Leave about 1 MiB free so streaming can start. Choose **Export query SQL**. Verify that the temporary file received part of the export and exhausted the available space. The alert should read `export write failed [export_io]` without a path or a success message.
 4. Before releasing space, compare the directory and all original bytes. A new destination must still be absent. Check for stray temporary files and verify the source digest.
-5. Release only the reservation. Run `SELECT 42` on the same connection. Confirm the directory is still unchanged and no export restarted. Retry explicitly and compare the reported counts, final digest and sibling with the controls. Detach the disposable image when finished.
+5. Release only the reservation. Check that the error stays visible and the export does not restart. Run `SELECT 42` on the same connection and check the returned value. Verify the directory is unchanged.
+6. Restore the million-row SQL. Choose **Export query SQL** again. Require a new Save dialog and, for an existing report, another replacement warning. Compare the reported counts, complete output and sibling with the controls. Quit and recheck the files. In a fresh profile, Activity should contain only the successful `SELECT 42`. Detach the image and verify it is no longer mounted.
+
+On filesystems that keep an open file’s blocks allocated after deletion, a read-only handle can preserve evidence of the failed write. Open it during streaming. After the error, compare the partial bytes with the start of the control and check available space. A separate one-byte write to a disposable probe on the same image should report `ENOSPC` while the image is full. Record that result separately from the app’s error. Close the handle before checking that the space was reclaimed.
 
 Record the app build, filesystem and use of any picker hook. A missing folder, an injected write error and a per-file size limit exercise different failures. The general `[export_io]` label alone cannot establish that the volume was full.
 

@@ -58,4 +58,6 @@ After choosing a destination, press `Mod+.` with Query visible to stop a long ex
 
 A failure or cancellation detected before the rename leaves the previous destination in place. Once the rename starts, a late cancellation can still result in a completed export. 900DB tries to remove its own temporary file on failure or cancellation. A crash or a permissions change can leave a temporary file containing exported data. Its name starts with `.900db-` and ends in `.part`. Your file manager may hide it. Treat any leftover as private. See [export errors](../reference/troubleshooting.md#export-file-errors).
 
+If you see `[export_io]`, check the [destination and available space](../reference/troubleshooting.md#export-file-errors). A replacement needs room for the entire new export alongside the old file. Keep the old file while you free space or choose another folder. Freeing space does not restart the export. Check the SQL in the editor, choose **Export query SQL** again and confirm the destination.
+
 Full database dumps and backup/restore are outside MVP.
