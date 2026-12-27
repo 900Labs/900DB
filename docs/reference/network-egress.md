@@ -24,5 +24,5 @@ Context menus (development builds, tree objects and grid cells) add no destinati
 
 - Analytics, telemetry, crash upload, remote logging, CDN scripts/assets/fonts, advertisements, license checks, account services, driver downloads, AI APIs, and automatic update checks.
 
-Before release, capture network traffic while launching the packaged app, using SQLite, opening local help and exporting data. Any unexpected DNS or outbound request must fail the check. Future server adapters also need a test limited to the configured endpoint.
+Before release, run the [packaged offline SQLite walkthrough](../development/test-strategy.md#packaged-offline-sqlite-walkthrough) with network and DNS capture from installation through shutdown. Any unexpected DNS or outbound request must fail the check. Future server adapters also need a test limited to the configured endpoint.
 

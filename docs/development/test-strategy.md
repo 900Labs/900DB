@@ -22,6 +22,18 @@ With Activity open, tests exercise forced colors and reduced motion at 512 × 35
 
 After `make docs`, run `node --test tests/browser/offline-help.mjs` to open each generated help page in Chromium, follow a local search result and check that the **Filter rows** link brings its heading into view. The native `help_window` suite also checks which origins, paths and section links the desktop window accepts. This check serves files from the built site, blocks external requests and reports script errors.
 
+## Packaged offline SQLite walkthrough
+
+Use a fresh profile on an isolated test machine with no route to the internet. Record the package digest and installation method. Prepare the [sample inventory](../getting-started/first-connection.md) before the test and record its digest.
+
+1. Before installing, check that the capture can detect a local test connection, a DNS lookup and a blocked outbound attempt. Use a separate control process and isolated test services. Keep the controls out of the app results.
+2. Start monitoring before installation. Include the app, WebView helpers, resolver requests and blocked attempts. Record any gaps, including when a helper starts or exits. Keep unrelated traffic and private data out of the report.
+3. Launch the installed app. Press F1 and check that **Documentation for 900DB** loads from the bundled help. Close help and use the native file picker to open the inventory read-only.
+4. Follow [Create a first connection](../getting-started/first-connection.md#browse-two-pages). Check 100 rows starting at ID 1, then 50 starting at ID 101. Compare all three query rows. Save a new CSV with the native dialog and check the reported three rows and 42 bytes against the file, including the final CRLF.
+5. Disconnect, quit and keep monitoring through shutdown. Verify that the input digest is unchanged. Repeat the controls and confirm that the capture stayed active.
+
+Fail the check for any unexpected DNS lookup or outbound request, even if it was blocked. Investigate contact with a local resolver separately from a confirmed lookup. Missing coverage leaves the result inconclusive. Process restrictions and periodic socket samples alone cannot prove the [network egress requirement](../reference/network-egress.md).
+
 ## macOS WebView page zoom
 
 On macOS with a graphical session and the Swift toolchain, run this optional test from the project root.
