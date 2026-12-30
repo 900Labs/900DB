@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "db900db-connectors"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "db900db-core"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "db900db-connectors",
  "getrandom 0.3.4",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "db900db-desktop"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cc",
  "db900db-connectors",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "db900db-export"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "db900db-connectors",
  "same-file",
@@ -780,14 +780,14 @@ dependencies = [
 
 [[package]]
 name = "db900db-meta"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "db900db-secrets"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "keyring",
  "serde",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "db900db-sqlite"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "db900db-connectors",
  "rusqlite",

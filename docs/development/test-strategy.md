@@ -182,7 +182,7 @@ Cancel while the second pull is running. The first 100 rows should stay visible.
 
 ## Canonical workflow fixture
 
-Before connecting, [measure disconnected idle and input](performance-budget.md#measure-disconnected-idle-and-input) in a separate fresh profile. Check CPU and RSS independently.
+Before connecting, [measure disconnected idle and input](performance-budget.md#measure-disconnected-idle-and-input) in a separate fresh profile. Check CPU and RSS independently. If idle measurements vary, [compare the host time series across launches](performance-budget.md#investigate-native-host-variation).
 
 For each supported engine/version, prove:
 

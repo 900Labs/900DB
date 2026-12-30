@@ -6,6 +6,10 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 
 ### Added
 
+- [Installation guidance for experimental previews](docs/getting-started/install-and-verify.md#experimental-sqlite-previews), including unsigned macOS download warnings, checksum verification and the source option.
+
+- A [release version check](docs/development/releases.md#package-versions) for npm, Rust and Tauri. The npm macOS package command also checks the full prerelease version, numeric version, build number and executable deployment target.
+
 - An optional macOS WebView page zoom test and a screen-reader checklist for the SQLite workspace.
 - A disposable SQLite inventory and a first-run guide covering source setup, paging, a read-only query and CSV export.
 - Initial product and architecture specification.

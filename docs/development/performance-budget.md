@@ -1,6 +1,8 @@
 # Performance budget
 
-“Runs on old machines” is a release gate, not a marketing adjective.
+For [experimental prereleases](releases.md#experimental-prereleases), measure on available machines and report the build, OS, processor, memory, storage and test conditions. Record missed budgets and untested hardware explicitly. Development and previews can continue while older machines are unavailable.
+
+Stable releases and hardware support claims require measurements on the physical qualification targets below.
 
 ## Qualification profile
 
@@ -80,6 +82,14 @@ Use a fresh profile and a visible packaged release build. Record the OS, app rev
 Keep physical footprint separate from RSS. A helper's footprint alone cannot identify a graphics allocation. A diagnostic build with a single input can test whether focus reproduces a peak. Keep these controls separate from the stock app's budget results.
 
 The packaged app caches up to 500 page titles and local paths for the command palette at build time. The main window can open the palette without loading the full search index. The help window keeps the full index for offline search. The development server still checks for installed help at startup.
+
+### Investigate native host variation
+
+Keep a time series for each process. Compare the first two seconds with the final two and inspect abrupt changes in between. Record the time from launch to the first sample, the executable digest, launch order and whether the same installed copy was reused. Run each comparison with a new profile. A fresh profile and a freshly built executable test different effects.
+
+For macOS diagnostics, compare host RSS against the internal, external, reusable and compressed memory counters from the same task. Record physical footprint separately. Check the accounting on the OS under test using a disposable process that reads a known file mapping and writes the same number of anonymous pages. A drop in RSS alone does not establish that the app freed private allocations. Region statistics can include shared backing beyond the process working set.
+
+Use one monotonic time base for all samplers. Check the clock offset before and after the run. Cross-check process identity and RSS, and compare measurements immediately before and after a change. Retain numeric summaries without mapping names, addresses or memory contents. Repeat the visible, untouched minute before judging the idle target. Report short or background diagnostics separately.
 
 ## Measure SQLite export memory
 

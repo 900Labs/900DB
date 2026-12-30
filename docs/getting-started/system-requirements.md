@@ -2,6 +2,10 @@
 
 > **Pre-release:** these are qualification *targets*. They become support claims only after M0/M4 tests pass on **named physical** hardware and packages. The assumed/simulated profiles below are planning placeholders. A VM, CI runner, or development Mac is not physical qualification evidence.
 
+## Experimental preview scope
+
+The initial SQLite alpha targets macOS on Apple Silicon. Its notes will list the configurations actually exercised and any limitations. The baseline below guides future performance work. A test on a recent Mac cannot establish support or performance on an older machine.
+
 ## Baseline qualification machine
 
 - 64-bit, two-core CPU around 1.6 GHz or better (a low-end officially Windows-11-supported quad-core is an acceptable recorded substitute).

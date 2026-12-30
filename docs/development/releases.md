@@ -2,11 +2,30 @@
 
 No release pipeline exists yet. M4 will implement this policy as protected, reproducible automation.
 
+## Experimental prereleases
+
+Experimental builds can proceed without Apple or Windows signing credentials or access to older hardware. The first alpha targets SQLite on Apple Silicon Macs only. It has no scheduled release date.
+
+- Prepare a [source archive](#local-source-archives) from the reviewed revision. Run `make verify` and check the build from the extracted archive. Record the revision, version, tested workflows, OS, architecture, known issues and checks still pending.
+- A macOS disk image is optional. Label it **unsigned and unnotarized** beside the download. Test the exact package on available hardware, including launch after ejecting the image. Report clean-account and downloaded-file behavior separately. If macOS blocks launch, leave its protections enabled and use the [source build](local-setup.md).
+- Provide SHA-256 checksums for the exact archive and any binary. A matching checksum confirms the bytes match the reference value. It cannot authenticate the publisher.
+- Review privacy and safety before publication. Stop on a failed or incomplete privacy check or an unresolved critical or high-severity safety issue. Obtain human release approval for the exact files. Recommend disposable databases for evaluation.
+
 ## Repository privacy
 
 Run `make privacy-history` from a complete, trusted clone of each proposed branch before sharing Git history. Check all intended refs and their names, contributor identities, messages and binary assets. The checker inspects only the selected ancestry. Review other repository content, release attachments and generated artifacts separately. Stop if a check fails or cannot finish.
 
 An archive contains a selection of one tree. Deleting a file in a later commit or excluding it from the archive leaves its earlier versions in Git history. When starting with a fresh source snapshot, retain the licenses, notices and contributor credit, then verify the exact new history in isolation.
+
+## Package versions
+
+The SQLite macOS alpha is in preparation. A version in the source tree does not mean a download has been released.
+
+Run `python3 -B scripts/check_release_version.py` from the repository root. The npm package and lockfile, Rust workspace and local packages, Cargo lockfile and Tauri configuration must agree on the full release version. Keep the leading `v` for release labels.
+
+For `v0.1.0-alpha.1`, the full version is `0.1.0-alpha.1`. The app stores it as `DB900DBReleaseVersion` in its property list. Finder can show just `0.1.0` because [Apple’s short version](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring) is numeric. The separate [build number](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion) starts at `1`. Increment it for each new candidate build. Identify a particular test image by its SHA-256 as well as its full version and build number.
+
+The npm macOS package command checks the newly built app against the source versions and compares the executable’s deployment target with its property list using `xcrun vtool`. The deployment target is a build setting. Only qualification tests establish OS support. To check a copy, run `python3 -B scripts/check_release_version.py --app target/release/bundle/macos/900DB.app` and repeat with the installed copy. Verify the app identity and both numeric fields against the sources. A matching version does not establish signing or notarization.
 
 ## Local macOS app privacy
 
@@ -43,6 +62,9 @@ The archive contains source and synthetic tests. Installer creation, signing, pr
 
 ## Candidate gates
 
+These checks apply to stable release candidates. An experimental prerelease establishes no platform or hardware support.
+
+- Verify platform signatures and macOS notarization for the applicable distribution packages.
 - All supported engine/version capability fixtures green twice from clean runs.
 - Critical desktop E2E has no quarantine.
 - Performance budgets pass on the qualification hardware.
@@ -65,4 +87,3 @@ MVP uses manual downloads. A post-MVP updater must use signed metadata/artifacts
 ## Human release decision
 
 A named human release owner reviews the complete evidence ledger and signs the release checklist. Green CI cannot authorize a release by itself.
-

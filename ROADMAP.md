@@ -1,16 +1,27 @@
 # Roadmap
 
-This roadmap describes product direction, not a delivery promise. The repository contains a working **unreleased development build** of the SQLite vertical slice. Packaged installers, the other engines, and physical qualification-hardware proof are still planned.
+900DB is an **unreleased development build**. You can [try SQLite from source](README.md#try-the-preview) with a disposable copy of a database. There is no installer to download yet.
 
-## Now: M1 SQLite slice (exit not met)
+## Next target for v0.1.0-alpha.1
 
-- Inspect value is in this working tree. Treat it as a development-build modal, not a packaged feature.
-- Export is disabled on Browse. Query preview paints the first 100-row batch as soon as it arrives.
-- Long grid previews show 160 Unicode code points and an ellipsis. Hover keeps the row height fixed. The query editor and main workspace use a 2px `:focus-visible` ring. Empty states name Mod+O and Mod+Enter.
-- M1 exit stays blocked on real M0-11 evidence and packaged installers. This machine is not qualification.
-- Do not start PostgreSQL/MySQL adapters. M2 is not authorized.
+The first experimental prerelease targets **SQLite on Apple Silicon Macs**. The plan is to offer a source archive with SHA-256 checksums. An optional disk image would be **unsigned and unnotarized**. If macOS blocks it, leave security settings in place and use the [source instructions](docs/development/local-setup.md).
 
-## MVP 0.1
+### What we need to verify
+
+1. **Prepare the preview.** Build from the reviewed source archive, include offline help and check the exact files for private data. Record the version, checksums, test environment, known issues and untested configurations in the [prerelease notes](docs/development/releases.md#experimental-prereleases).
+2. **Exercise SQLite.** Use a disposable [sample inventory](docs/getting-started/first-connection.md). Open it read-only, inspect tables, browse rows, run and cancel queries, then check CSV and NDJSON exports. Test draft recovery after quitting and reopening.
+3. **Test installation and first use.** Track clean-account installation, removal, reinstallation and network activity separately from local build tests. Observe where new users get stuck. Check keyboard navigation, VoiceOver and zoom.
+4. **Measure on available machines.** Report [performance results](docs/development/performance-budget.md) with their limits. Older hardware testing and platform signing remain [stable release requirements](docs/development/releases.md#candidate-gates).
+
+The alpha has no scheduled release date. Windows, Linux and other database engines remain outside this first release.
+
+## SQLite development today
+
+The app starts each session read-only. You can inspect values, browse a table in pages and run one SQL statement at a time. Writes require explicit elevation and confirmation. **Export query SQL** runs the current read query again. It does not export a Browse page or grid selection.
+
+The SQLite milestone remains open. Installer testing and measurements on physical qualification machines are still required. See the [capability matrix](docs/reference/capability-matrix.md) for current limits.
+
+## Full MVP 0.1
 
 - SQLite vertical slice: inspect, browse, query, cancel, export.
 - PostgreSQL and MySQL parity for the shared capability contract.

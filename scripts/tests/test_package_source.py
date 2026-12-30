@@ -16,7 +16,7 @@ MANIFEST = (SCRIPTS / "package-allowlist.txt").read_text(encoding="utf-8")
 
 class ManifestTests(unittest.TestCase):
     def test_require_build_inputs(self):
-        for entry in ("src-tauri/capabilities/", "package-lock.json", "Cargo.lock",
+        for entry in ("src-tauri/capabilities/", "src-tauri/Info.plist", "package-lock.json", "Cargo.lock",
                       "requirements-docs.txt", "index.html", "src/", "crates/",
                       ".githooks/pre-push", ".githooks/pre-commit", "scripts/"):
             with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "missing required"):

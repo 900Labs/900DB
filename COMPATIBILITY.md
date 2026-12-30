@@ -22,12 +22,16 @@ The exact matrix is an M0 decision and may change before a packaged release:
 | MongoDB | 8.0 plus current stable canary | Mongo field structure is sampled/inferred, never authoritative. |
 | MariaDB | Best effort until separately fixture-tested | Do not claim MySQL parity merely because the wire protocol is related. |
 
+## Experimental previews
+
+The first SQLite alpha targets Apple Silicon on macOS. Preview notes describe the specific build and environment exercised. Performance and installation on older hardware, Intel Macs, Windows and Linux remain unverified for this target.
+
 ## Proposed desktop tiers
 
 The first feasibility milestone must validate these on **named physical** low-spec hardware before the README calls them supported. Assumed/simulated classes in [system requirements](docs/getting-started/system-requirements.md) are planning placeholders only.
 
 - Baseline hardware: x64 dual-core CPU, 4 GiB RAM (Windows/Linux), 2 GiB free disk, 1024×768 display.
-- Windows: Windows 11 supported; Windows 10 x64 only as a separately qualified ESU/LTSC compatibility tier.
+- Windows targets: Windows 11 x64, with Windows 10 x64 only as a separately qualified ESU/LTSC compatibility tier.
 - macOS: currently security-maintained releases on Intel and Apple Silicon (not macOS 12/13).
 - Linux: named x64 distributions only after WebKitGTK package/install smoke tests (Ubuntu 24.04 LTS is the assumed first named distro).
 - Not planned: 32-bit systems, Windows 7/8, or unsupported WebView/WebKit runtimes.

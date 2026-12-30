@@ -92,13 +92,37 @@ for (const status of [0, 1, 2]) {
         return { status: 0 };
       }
       assert.equal(program, "python3");
+      if (calls === 3) {
+        assert.deepEqual(argv, ["-B", "scripts/check_release_version.py", "--app", app]);
+        return { status: 0, stdout: "release version: ok (source and app)" };
+      }
       assert.deepEqual(argv, ["-B", "scripts/check_app_privacy.py", app]);
       return { status, stdout: report };
     };
     assert.equal(await packageApp(args, env, run), status);
-    assert.equal(calls, 2);
+    assert.equal(calls, status === 0 ? 3 : 2);
   });
 }
+
+test("a package needs a successful version check on the built app", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const result of [
+    { status: 1 },
+    { status: null },
+    { status: 0, stdout: "" },
+    { status: 0, stdout: "release version: ok (source)" },
+  ]) {
+    const { env, create } = fixture(t);
+    const run = (program, argv) => {
+      if (program === process.execPath) {
+        create();
+        return { status: 0 };
+      }
+      return argv.includes("--app") ? result : { status: 0, stdout: report };
+    };
+    assert.equal(await packageApp(args, env, run), result.status === 1 ? 1 : 2);
+  }
+});
 
 test("success requires a complete report for the same executable", async (t) => {
   const { env, app, create } = fixture(t);

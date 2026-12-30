@@ -81,6 +81,7 @@ boundary-public:
 	./scripts/check-public-truth-status.sh
 	python3 ./scripts/check-documented-commands.py
 	python3 ./scripts/check-sqlite-capabilities.py
+	python3 -B ./scripts/check_release_version.py
 	$(MAKE) test-boundary
 	@echo "boundary-public: all gates green"
 

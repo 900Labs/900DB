@@ -14,6 +14,7 @@ ALLOW: src-tauri/tests/
 ALLOW: src-tauri/examples/
 ALLOW: src-tauri/icons/
 ALLOW: src-tauri/tauri.conf.json
+ALLOW: src-tauri/Info.plist
 ALLOW: src-tauri/Cargo.toml
 ALLOW: src-tauri/build.rs
 ALLOW: crates/

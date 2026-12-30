@@ -33,7 +33,8 @@ REQUIRED_FILES = {
     ".githooks/pre-commit", ".githooks/pre-push", ".githooks/commit-msg",
     "src-tauri/src/main.rs", "src-tauri/icons/icon.png",
     "src-tauri/build.rs", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json",
-    "src-tauri/capabilities/default.json",
+    "src-tauri/capabilities/default.json", "src-tauri/Info.plist",
+    "scripts/check_release_version.py", "scripts/tests/test_release_version.py",
     *(f"crates/{crate}/Cargo.toml" for crate in
       ("core", "connectors", "sqlite", "export", "secrets", "meta")),
 }

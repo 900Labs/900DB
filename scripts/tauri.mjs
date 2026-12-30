@@ -76,7 +76,27 @@ export async function packageApp(args, env, run = spawnSync) {
     console.error("App privacy check incomplete. Expected a newly built local macOS app.");
     return 2;
   }
-  return checkApp(app, env, run);
+  const privacy = await checkApp(app, env, run);
+  if (privacy !== 0) return privacy;
+  const version = run("python3", ["-B", "scripts/check_release_version.py", "--app", app], {
+    env,
+    encoding: "utf8",
+    maxBuffer: 1024,
+  });
+  if (version.status === 1) {
+    console.error("App version mismatch. Check the release manifests and bundled Info.plist.");
+    return 1;
+  }
+  if (
+    version.status !== 0 ||
+    version.stderr ||
+    version.stdout?.trimEnd() !== "release version: ok (source and app)"
+  ) {
+    console.error("App version check incomplete. Check Cargo and the release scripts.");
+    return 2;
+  }
+  console.log(version.stdout.trimEnd());
+  return 0;
 }
 
 // A truncated checker can exit successfully without inspecting anything.

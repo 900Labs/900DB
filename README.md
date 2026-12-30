@@ -16,6 +16,8 @@ The [capability matrix](docs/reference/capability-matrix.md) records development
 
 ## Try the preview
 
+The [planned SQLite alpha](ROADMAP.md) targets Apple Silicon Macs. We plan to offer source with checksums. Any optional Mac disk image will be **unsigned and unnotarized**. If macOS blocks it, leave protections enabled and use the [source instructions](docs/development/local-setup.md#run-from-source). See [Install and verify](docs/getting-started/install-and-verify.md) for limitations.
+
 [Run the desktop app from source](docs/development/local-setup.md#run-from-source), then [open a sample database](docs/getting-started/first-connection.md) to browse 150 items, run a query and export three rows to CSV. You can try the whole walkthrough without using your own data.
 
 See the [documentation index](docs/README.md), [compatibility policy](COMPATIBILITY.md), and [privacy model](PRIVACY.md).

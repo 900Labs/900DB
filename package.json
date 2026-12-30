@@ -1,7 +1,7 @@
 {
   "name": "db900db-renderer",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.1",
   "description": "900DB renderer skeleton (Svelte 5 + TypeScript + Vite). Untrusted presentation layer only.",
   "type": "module",
   "engines": {
