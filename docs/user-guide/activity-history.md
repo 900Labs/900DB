@@ -1,6 +1,6 @@
 # Activity and history
 
-> **Pre-release SQLite development builds.** Packaged behavior is planned, not present.
+> **Experimental SQLite preview.** Activity can save SQL locally. Use disposable data and keep secrets out of statements.
 
 The Activity panel (`view.toggle_activity`; View menu, the command palette, or the "Activity" button in the status bar) shows recent database operations on this machine. It is hidden by default and requires a connected session (otherwise it shows the reason "Connect to a database to see activity."). It is a normal part of the layout: it never covers the status bar or the connection banner, focus moves into it when it opens, and `Escape` does not close it (close it with the same toggle that opened it).
 

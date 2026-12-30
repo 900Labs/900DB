@@ -12,7 +12,7 @@ Each engine capability is separately classified: connect, discover, describe, br
 
 ## Proposed MVP engine matrix
 
-The exact matrix is an M0 decision and may change before a packaged release:
+The exact matrix is an M0 decision and may change before a stable release.
 
 | Engine | Proposed release-tested baseline | Notes |
 |---|---|---|

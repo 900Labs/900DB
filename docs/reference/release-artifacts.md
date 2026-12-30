@@ -2,7 +2,15 @@
 
 ## Experimental prereleases
 
-The first SQLite preview targets Apple Silicon. A release can provide a versioned source archive, release notes and `SHA256SUMS.txt` while a desktop package is unavailable. An optional macOS DMG must be labeled **unsigned and unnotarized** in the notes, with `unsigned` in the filename. Include the build number, exact source revision and tested environment. Identify untested configurations and missing evidence explicitly. See [Install and verify](../getting-started/install-and-verify.md#experimental-sqlite-previews).
+Check the [v0.1.0-alpha.1 release page](https://github.com/900Labs/900DB/releases/tag/v0.1.0-alpha.1) for availability and limitations. The experimental SQLite preview targets Apple Silicon Macs. The optional disk image is **unsigned and unnotarized**. Keep security protections enabled. See [Install and verify](../getting-started/install-and-verify.md#experimental-sqlite-previews).
+
+For build 2, look for these filenames.
+
+- `900DB-v0.1.0-alpha.1-source-build2.tar`
+- `900DB-v0.1.0-alpha.1-macOS-arm64-build2-unsigned.dmg`
+- `manifest.json` with the source tree ID and package hashes
+- `RELEASE_NOTES.md` with the test environment and known limits
+- `SHA256SUMS.txt` covering the four files above
 
 ## Stable releases
 

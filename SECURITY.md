@@ -1,17 +1,17 @@
 # Security policy
 
-900DB is not released. This policy applies to the specification and to the unreleased development build in this repository, and will be expanded before the first binary release.
+This policy covers the source, experimental SQLite builds and their distribution. The optional Apple Silicon disk image is **unsigned and unnotarized**. Leave macOS protections enabled. [Verify the checksum](docs/getting-started/install-and-verify.md) before use. A matching checksum cannot authenticate the publisher.
 
 ## Report privately
 
-Do not open a public issue for a vulnerability, exposed credential, private database endpoint, or sensitive diagnostic. Email `security@900labs.com` with the subject `900DB security report`.
+[Report a vulnerability privately on GitHub](https://github.com/900Labs/900DB/security/advisories/new). Do not open a public issue for a vulnerability, exposed credential, private database endpoint or sensitive diagnostic.
 
-Include only the minimum safe information needed to reproduce the issue. Do not send production data or working credentials. If encrypted reporting or GitHub Private Vulnerability Reporting becomes available, this file will list the verified route and key fingerprint.
+Include the version or commit and the minimum safe steps needed to reproduce the issue. Use synthetic data. Never send production data, working credentials or unredacted logs.
 
 ## In scope
 
 - Specification defects that would create credential disclosure, unintended database writes, TLS downgrade, renderer/native privilege escalation, unsafe exports, or misleading security guarantees if implemented.
-- Future application, installer, update, credential-store, IPC, database-adapter, import/export, and release-chain vulnerabilities.
+- Application, installer, update, credential-store, IPC, database-adapter, import/export, and release-chain vulnerabilities.
 - Dependency or build provenance issues that affect distributed 900DB artifacts.
 
 ## Out of scope
@@ -36,5 +36,5 @@ See the public [security architecture](docs/development/security.md) and [privac
 
 ## Coordinated disclosure
 
-900 Labs will acknowledge reports when the reporting channel is operational, investigate impact, keep reporters informed when practical, and coordinate a fix and disclosure. Timelines depend on severity and release readiness; this is not a bounty program or guaranteed response SLA.
+900 Labs triages security reports for the experimental preview, investigates impact and coordinates fixes and disclosure. Response times vary. There is no guaranteed response time or bounty program.
 

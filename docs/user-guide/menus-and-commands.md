@@ -1,6 +1,6 @@
 # Menus and commands
 
-> **Pre-release.** The registry below is the planned MVP inventory. Commands marked **Today** work in the unreleased SQLite development build. The rest stay **Planned**.
+> **Pre-release.** The registry below is the planned MVP inventory. Commands marked **Today** work in the SQLite development build. The rest stay **Planned**.
 
 900DB uses one command system for menus, buttons, context menus, keyboard shortcuts, and the local command palette. An action is not safer or more powerful because you opened it from a different place.
 
@@ -20,7 +20,7 @@ On macOS, use the in-window **File** menu for **Settings**. The system menu bar 
 | Query | **Blank query**, **Run current**, **Cancel**, **Clear result**, **Clear Activity** | Begin/commit/rollback |
 | Data | **Browse**, page/filter/sort/reset, copy display/raw/typed, **Inspect value**, **Export query SQL…** | Browse-scoped export |
 | View | **Command palette**, **Cycle focus**, **Context menu**, **Toggle activity** | Navigator/inspector chrome, find, zoom, reset layout |
-| Help | **Open local help** (after `make help-embed`) | Shortcuts, privacy, diagnostics, About |
+| Help | **Open local help** (included in the preview app, optional in source builds) | Shortcuts, privacy, diagnostics, About |
 
 MVP does not place visual Create, Alter, Drop, Truncate, row/document editing, Import, Backup, Restore, shell, plugin, AI, or Run All actions in these menus. User-authored SQL mutations stay in the Query workflow behind the documented gates.
 
@@ -141,7 +141,7 @@ Filter and Sort move focus to the Browse controls. Choose **Apply** to load the 
 | `data.sort` | Focus the sort column selector | - | Today |
 | `data.reset_view` | Reset filter/sort/view state | - | Today |
 | `data.next_page` / `data.previous_page` | Move to an available page when idle | - | Today |
-| `data.inspect_value` | Inspect the focused cell in a modal | - | Today (this tree; not packaged) |
+| `data.inspect_value` | Inspect the focused cell in a modal | - | Today |
 | `data.copy_display` | Copy the value in display form | - | Today |
 | `data.copy_raw` | Copy the value in raw form | - | Today |
 | `data.copy_typed` | Copy the value in typed form | - | Today |

@@ -1,19 +1,19 @@
 # Roadmap
 
-900DB is an **unreleased development build**. You can [try SQLite from source](README.md#try-the-preview) with a disposable copy of a database. There is no installer to download yet.
+900DB is in **experimental preview**. You can [try SQLite from source](README.md#try-the-preview) with a disposable copy of a database.
 
-## Next target for v0.1.0-alpha.1
+## SQLite preview v0.1.0-alpha.1
 
-The first experimental prerelease targets **SQLite on Apple Silicon Macs**. The plan is to offer a source archive with SHA-256 checksums. An optional disk image would be **unsigned and unnotarized**. If macOS blocks it, leave security settings in place and use the [source instructions](docs/development/local-setup.md).
+The first preview targets **Apple Silicon Macs**. Check the [release page](https://github.com/900Labs/900DB/releases/tag/v0.1.0-alpha.1) for availability, checksums and test results. The optional disk image is **unsigned and unnotarized**. If macOS blocks it, leave protections enabled and use the [source instructions](docs/development/local-setup.md).
 
 ### What we need to verify
 
-1. **Prepare the preview.** Build from the reviewed source archive, include offline help and check the exact files for private data. Record the version, checksums, test environment, known issues and untested configurations in the [prerelease notes](docs/development/releases.md#experimental-prereleases).
+1. **Verify the download.** Follow [Install and verify](docs/getting-started/install-and-verify.md) and check the version and checksum before opening the app. Record any launch warnings.
 2. **Exercise SQLite.** Use a disposable [sample inventory](docs/getting-started/first-connection.md). Open it read-only, inspect tables, browse rows, run and cancel queries, then check CSV and NDJSON exports. Test draft recovery after quitting and reopening.
 3. **Test installation and first use.** Track clean-account installation, removal, reinstallation and network activity separately from local build tests. Observe where new users get stuck. Check keyboard navigation, VoiceOver and zoom.
 4. **Measure on available machines.** Report [performance results](docs/development/performance-budget.md) with their limits. Older hardware testing and platform signing remain [stable release requirements](docs/development/releases.md#candidate-gates).
 
-The alpha has no scheduled release date. Windows, Linux and other database engines remain outside this first release.
+Windows, Linux and other database engines remain outside this first preview.
 
 ## SQLite development today
 

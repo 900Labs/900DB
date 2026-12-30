@@ -1,14 +1,17 @@
 # Create a first connection
 
-Use the SQLite development build to browse a sample inventory, run one query and save a CSV. New sessions start read-only.
+Use the SQLite preview to browse a sample inventory, run one query and save a CSV. New sessions start read-only.
 
 ## Open the sample
 
-1. Follow [Run from source](../development/local-setup.md#run-from-source). If you skipped the sample, run `python3 scripts/create-sample.py` from the project root in another terminal. Each run creates a new folder under `exports/` and prints the relative path to `inventory.sqlite`.
-2. In the desktop window, choose **Open SQLite Database**. In the project folder, open **exports**, then the sample folder named in the terminal. Select **inventory.sqlite**. Cancelling leaves the start screen unchanged.
-3. Check that the session says **read-only** and the navigator lists **items**. Leave the session in this mode for the entire walkthrough.
+With the installed Mac app, choose **Open SQLite Database** to try a disposable copy of a `.db`, `.sqlite` or `.sqlite3` file directly. The steps below use the sample inventory.
 
-You can also open a disposable copy of a `.db`, `.sqlite` or `.sqlite3` file. The examples below use the generated sample.
+- **Installed Mac app**  Extract the [verified source archive](install-and-verify.md) into a new empty folder. In Terminal, run `python3 scripts/create-sample.py` from that folder. You only need Python 3.10 or later with SQLite for this step. You can skip npm and Rust.
+- **Source build**  Follow [Run from source](../development/local-setup.md#run-from-source). If you skipped the sample, run `python3 scripts/create-sample.py` from the project root in another terminal.
+
+1. Find the path to `inventory.sqlite` in the terminal output. Each run creates a new folder under `exports/` in the source folder.
+2. In the desktop window, choose **Open SQLite Database**. In the source folder, open **exports**, then the sample folder named in the terminal. Select **inventory.sqlite**. Cancelling leaves the start screen unchanged.
+3. Check that the session says **read-only** and the navigator lists **items**. Leave the session in this mode for the entire walkthrough.
 
 ## Browse two pages
 

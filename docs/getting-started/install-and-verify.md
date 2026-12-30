@@ -1,16 +1,18 @@
 # Install and verify
 
-The **Early Development Preview** runs from source. There are no packaged installers yet. Follow [Run from source](../development/local-setup.md#run-from-source) and [First connection](first-connection.md) to try SQLite with disposable data.
+Check the [v0.1.0-alpha.1 release page](https://github.com/900Labs/900DB/releases/tag/v0.1.0-alpha.1) for available files, checksums and known issues. You can also [run from source](../development/local-setup.md#run-from-source).
 
 ## Experimental SQLite previews
 
-The first target is `v0.1.0-alpha.1` for macOS on Apple Silicon. Use only a disposable copy of a database. Keep your original and backups elsewhere. Windows, Intel Macs and Linux are outside this first preview.
+The experimental SQLite preview targets macOS on Apple Silicon. Use only a disposable copy of a database. Keep your original and backups elsewhere. Windows, Intel Macs and Linux are outside this first preview.
 
-**The planned Mac disk image is unsigned and has no Apple notarization.** macOS may refuse to open it. If you see a security warning or your organization blocks the app, stop. Leave security settings in place. You can instead review the source for that version and follow [Run from source](../development/local-setup.md#run-from-source). See [Apple’s guidance on downloaded apps](https://support.apple.com/en-us/102445).
+**The optional Mac disk image is unsigned and unnotarized.** macOS may refuse to open it. If you see a security warning or your organization blocks the app, stop. Leave security settings in place. You can instead review the source for that version and follow [Run from source](../development/local-setup.md#run-from-source). See [Apple’s guidance on downloaded apps](https://support.apple.com/en-us/102445).
 
-For a published preview, get the named file and `SHA256SUMS.txt` from the same official release. To check a file on macOS, type `shasum -a 256` in Terminal, add a space, drag the file into the window and press Return. Compare the entire result before the filename with the corresponding entry. Stop on a missing or different hash. A match checks the bytes against the list. An unsigned checksum cannot establish who published the file.
+Download `SHA256SUMS.txt` and the named source archive or disk image from the same release. The checksums exclude GitHub’s automatically generated archives. To check a file on macOS, type `shasum -a 256` in Terminal, add a space, drag the file into the window and press Return. Compare the entire result before the filename with the corresponding entry. Stop on a missing or different hash. A match checks the bytes against the list. An unsigned checksum cannot establish who published the file.
 
-If the image opens normally, copy 900DB into your account’s Applications folder, eject the image and open the copy. Never replace an existing installation during a preview test. Check that the app starts disconnected, then use [First connection](first-connection.md) with a disposable SQLite database.
+For the source archive, extract the verified tar file into a new empty directory and follow the source instructions above, skipping the clone step.
+
+If the image opens normally, copy 900DB into your account’s Applications folder, eject the image and open the copy. Never replace an existing installation during a preview test. Finder may show the short version `0.1.0`. Check that the app starts disconnected, then use [First connection](first-connection.md) with a disposable SQLite database.
 
 Any future unsigned Windows preview can trigger a [SmartScreen warning or Smart App Control block](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation). Keep those protections enabled too.
 

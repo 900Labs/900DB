@@ -72,7 +72,7 @@ Refusals instead of a misleading clipboard:
 
 ## Inspecting a value
 
-**Inspect value** (`data.inspect_value`) is a development-build modal in this working tree. It is not packaged. Open it from the Data menu, the grid context menu, or the command palette after you focus a Query or Browse cell. The reason without a cell is "Focus a result cell first." No new IPC.
+**Inspect value** (`data.inspect_value`) opens a modal dialog. Open it from the Data menu, the grid context menu, or the command palette after you focus a Query or Browse cell. The reason without a cell is "Focus a result cell first." No new IPC.
 
 The dialog title names the column and the row, counting from 1. Its Display field contains the full presentation text, including anything omitted from the grid preview.
 

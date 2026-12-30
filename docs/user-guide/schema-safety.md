@@ -1,6 +1,6 @@
 # Schema inspection and safety
 
-> **Pre-release SQLite development builds.** The reviewed write flow is real here. Packaged releases, the other engines, and a fuller inspection surface remain planned. A universal drag-and-drop schema designer is outside MVP.
+> **Pre-release SQLite development builds.** The reviewed write flow is real here. Other engines and a fuller inspection surface remain planned. A universal drag-and-drop schema designer is outside MVP.
 
 ## Inspect
 

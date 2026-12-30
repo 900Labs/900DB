@@ -75,7 +75,7 @@ If 900DB reports that local state is unavailable, you can still query a database
 
 ### Help package is not installed
 
-**Open local help** / `F1` stays disabled with "Help package is not installed." until you run `make help-embed` in a development checkout. Packaged help is later work.
+The experimental Apple Silicon app includes offline help. Press `F1` or choose **Help → Open local help**. If the command is disabled in this app, [check the download and version](../getting-started/install-and-verify.md) before reporting the issue. For a source build, run `make help-embed` from the project root and restart the development app.
 
 ## Safe diagnostic checklist
 

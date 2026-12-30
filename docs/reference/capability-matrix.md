@@ -2,7 +2,7 @@
 
 No capability is universal merely because it has a shared UI label.
 
-Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applicable; **No** deliberately unsupported; **Dev builds** implemented in the SQLite development build only, not packaged.
+Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applicable; **No** deliberately unsupported; **Dev builds** implemented in the SQLite development build. Check the [release notes](release-artifacts.md#experimental-prereleases) for preview scope.
 
 | Capability | PostgreSQL | MySQL | SQLite | MongoDB |
 |---|---:|---:|---:|---:|
@@ -22,7 +22,7 @@ Legend: **MVP** planned and release-gated; **Post** post-MVP; **N/A** not applic
 | Visual row/document editing | Post | Post | Post | Post |
 | Visual schema designer | Post | Post | Post | Post, engine-native |
 | Cell copy (display / raw / typed) | MVP | MVP | Dev builds | MVP |
-| Inspect value | MVP | MVP | Dev builds (modal in this tree; not packaged) | MVP |
+| Inspect value | MVP | MVP | Dev builds (modal) | MVP |
 | CSV and typed NDJSON export | MVP | MVP | Dev builds ([Export scope and formats](#sqlite-export)) | MVP, canonical Extended JSON |
 | Browse page / selection / filter export | MVP | MVP | [Planned only](#sqlite-export) | MVP |
 | Import | Post | Post | Post | Post |
@@ -82,7 +82,7 @@ SQLite returns storage classes. The exporter does not infer decimal or timestamp
 
 Choose the destination in the native save dialog. The app protects open SQLite databases and workspace files. See [export formats and examples](../user-guide/exports.md#formats).
 
-The schema discovery rules, operation controls, result limits and export properties above have manifests and regression tests. Other capabilities still need verification before release.
+The schema discovery rules, operation controls, result limits and export properties above have manifests and regression tests. Other capabilities still need verification before stable release.
 
 ## SQLite workspace
 
@@ -90,7 +90,7 @@ The rows below are shell features of the SQLite development build. They are not 
 
 | Shell feature | Status in this tree |
 |---|---|
-| Installed in-app offline help | Dev builds after `make help-embed`; disabled with a reason when the package is missing. Packaged-release integration is later. |
+| Installed in-app offline help | Included in the experimental Apple Silicon app. Source builds require `make help-embed` for help. |
 | Command palette (`Mod+K`) | Dev builds over the SQLite shell. |
 | Target-specific context menus | Dev builds on navigator objects and result cells. |
 | Session mode toggle + elevation/leave | Dev builds, SQLite only. |
@@ -100,7 +100,7 @@ The rows below are shell features of the SQLite development build. They are not 
 
 Activity and the draft are shared across SQLite files in one local workspace. Saving is best effort. A failed save can leave the previous draft in place. Main window Close and macOS Quit wait for pending edits and offer to keep editing if saving fails. A force quit can still lose edits.
 
-The installed in-app offline help (Help menu → **Open local help**, `F1`) opens the embedded offline documentation package in a separate window (`make help-embed`). When the package is not embedded the command is disabled with the reason "Help package is not installed."
+The installed in-app offline help (Help menu → **Open local help**, `F1`) opens the embedded offline documentation package in a separate window. When the package is not embedded the command is disabled with the reason "Help package is not installed."
 
 The command palette (`Mod+K`, View → **Command palette**) lists registered commands (with availability reasons), cached Navigator objects, and installed help titles from local cached state only. Per-engine behavior still follows the connected engine. Today that engine is SQLite.
 

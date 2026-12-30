@@ -4,7 +4,7 @@ No release pipeline exists yet. M4 will implement this policy as protected, repr
 
 ## Experimental prereleases
 
-Experimental builds can proceed without Apple or Windows signing credentials or access to older hardware. The first alpha targets SQLite on Apple Silicon Macs only. It has no scheduled release date.
+Experimental builds can proceed without Apple or Windows signing credentials or access to older hardware. The first alpha targets SQLite on Apple Silicon Macs only.
 
 - Prepare a [source archive](#local-source-archives) from the reviewed revision. Run `make verify` and check the build from the extracted archive. Record the revision, version, tested workflows, OS, architecture, known issues and checks still pending.
 - A macOS disk image is optional. Label it **unsigned and unnotarized** beside the download. Test the exact package on available hardware, including launch after ejecting the image. Report clean-account and downloaded-file behavior separately. If macOS blocks launch, leave its protections enabled and use the [source build](local-setup.md).
@@ -19,7 +19,7 @@ An archive contains a selection of one tree. Deleting a file in a later commit o
 
 ## Package versions
 
-The SQLite macOS alpha is in preparation. A version in the source tree does not mean a download has been released.
+Check the [v0.1.0-alpha.1 release page](https://github.com/900Labs/900DB/releases/tag/v0.1.0-alpha.1) for download availability and known limits. A version in the source tree alone cannot establish availability.
 
 Run `python3 -B scripts/check_release_version.py` from the repository root. The npm package and lockfile, Rust workspace and local packages, Cargo lockfile and Tauri configuration must agree on the full release version. Keep the leading `v` for release labels.
 

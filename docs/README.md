@@ -1,10 +1,10 @@
 # Documentation for 900DB
 
-This documentation describes the intended 900DB product and, where a page says so, the unreleased development-build behavior. Until a packaged release exists, treat a page as a specification unless it explicitly reports development-build or verified implementation evidence.
+See the [v0.1.0-alpha.1 release page](https://github.com/900Labs/900DB/releases/tag/v0.1.0-alpha.1) for experimental SQLite downloads and known limitations on Apple Silicon Macs. These guides also describe development builds and planned features. Treat a feature as planned unless the guide documents its implementation.
 
 ## Start here
 
-[Run the SQLite preview from source](development/local-setup.md#run-from-source) and [try the sample database](getting-started/first-connection.md). The walkthrough covers Browse, Query and CSV export.
+[Verify the preview](getting-started/install-and-verify.md) or [run SQLite from source](development/local-setup.md#run-from-source) and [try the sample database](getting-started/first-connection.md). The walkthrough covers Browse, Query and CSV export.
 
 - [Why 900DB](product/why-900db.md)
 - [System requirements and support tiers](getting-started/system-requirements.md)

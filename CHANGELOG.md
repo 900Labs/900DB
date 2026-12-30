@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to 900DB will be documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project intends to use [Semantic Versioning](https://semver.org/) once distributable builds exist. Nothing here is released: all entries describe unreleased development builds of a pre-release project.
+This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project intends to use [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [v0.1.0-alpha.1](https://github.com/900Labs/900DB/releases/tag/v0.1.0-alpha.1)
+
+Experimental SQLite preview for Apple Silicon Macs. The optional macOS disk image is unsigned and unnotarized. See the release page for availability and known limitations.
 
 ### Added
 
@@ -17,10 +19,10 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - Local source archive checks for required build inputs and excluded files.
 - A Chromium check for offline help navigation and search. The home page now uses a heading that the navigation script can select.
 - Pinned Tauri 2 / Svelte 5 / Rust workspace skeleton, connector contract, operation supervisor, read-only SQLite adapter library, and CSV/NDJSON export encoders.
-- Development-build SQLite workbench (unreleased): connect read-only, browse tables/views/columns, bounded typed queries with cancel, spreadsheet-safe CSV and typed NDJSON export through the operating system's save dialog, seven-menu keyboard-accessible shell, command palette (`Mod+K`), navigator/result context menus, and an offline help window embedded from the local documentation build.
-- Native session-elevation and mutation gate behind the IPC surface (unreleased): per-session read-write elevation without create-on-typo, byte-exact statement confirmation, single-statement write classification, typed-verb confirmation for destructive statements, and blocking OS confirmation dialogs for elevation and every mutation.
+- Development-build SQLite workbench: connect read-only, browse tables/views/columns, bounded typed queries with cancel, spreadsheet-safe CSV and typed NDJSON export through the operating system's save dialog, seven-menu keyboard-accessible shell, command palette (`Mod+K`), navigator/result context menus, and an offline help window embedded from the local documentation build.
+- Native session-elevation and mutation gate behind the IPC surface: per-session read-write elevation without create-on-typo, byte-exact statement confirmation, single-statement write classification, typed-verb confirmation for destructive statements, and blocking OS confirmation dialogs for elevation and every mutation.
 - Native session close: Disconnect and Close Session now close the engine session (elevation dies with it) before the interface resets.
-- Reviewed write-mode user flow in development builds (unreleased): Run classifies each statement natively first. Read queries execute directly. A single data-write/schema-change statement opens a modal review dialog (exact statement, engine, classification, destructive warning, autocommit note, typed primary verb for destructive statements) followed by the native confirmation dialog. Admin, unrecognized, and multi-statement input is refused with nothing executed. Database-menu, palette, and status-bar toggle commands elevate a session (`db.request_change_session`) or return it to safe mode (`db.leave_change_session`); the status-bar badge is a keyboard-reachable toggle reflecting the mode the native core reports.
+- Reviewed write-mode user flow in development builds: Run classifies each statement natively first. Read queries execute directly. A single data-write/schema-change statement opens a modal review dialog (exact statement, engine, classification, destructive warning, autocommit note, typed primary verb for destructive statements) followed by the native confirmation dialog. Admin, unrecognized, and multi-statement input is refused with nothing executed. Database-menu, palette, and status-bar toggle commands elevate a session (`db.request_change_session`) or return it to safe mode (`db.leave_change_session`); the status-bar badge is a keyboard-reachable toggle reflecting the mode the native core reports.
 
 ### Security
 
@@ -96,7 +98,7 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - Blank query (`Mod+T` / `Mod+W`) clears the one query workspace (discard confirm if the editor has text). Close tab is a hidden alias. Clear result clears the grid only.
 - Query preview paints the first 100-row batch as soon as it arrives, then appends later batches. Status shows Loading more… while the pull continues.
 - Result cells copy as display, raw, or typed text. Raw binary is refused. Raw and typed copies stop at 64 KiB.
-- Inspect value opens a renderer modal for the focused cell (Data menu, grid context menu, command palette). No new IPC. Present in this working tree; not a packaged feature.
+- Inspect value opens a renderer modal for the focused cell (Data menu, grid context menu, command palette). No new IPC.
 - Long result cells show the first 160 Unicode code points followed by an ellipsis. Hover keeps row height fixed. Inspect and copy use the original value. Grid rendering follows the viewport as it resizes or scrolls. Short workspaces scroll to keep results reachable.
 - The query editor and the main workspace show a 2px `:focus-visible` ring.
 - The start screen names Mod+O and the Query empty state names Mod+Enter. Editing or clearing a restored draft, running it, or completing its export dismisses the restored notice. Canceling the save dialog keeps the notice for an untouched draft.
@@ -106,5 +108,5 @@ All notable changes to 900DB will be documented here. The format follows [Keep a
 - Saved connection profiles and a preferences editor beyond the current Settings dialog (activity, storage sentence, draft sentence).
 - Session/profile recovery across launches (the query draft restores; connections do not).
 - PostgreSQL, MySQL, and MongoDB adapters.
-- Packaged installers, a supported OS/hardware matrix, and **physical** qualification-hardware evidence. Assumed/simulated profiles exist for planning only. This development machine is not that evidence.
+- Stable installers, a supported OS/hardware matrix, and **physical** qualification-hardware evidence. Assumed/simulated profiles exist for planning only. This development machine is not that evidence.
 - Browse page, selection, or filter export. Export query SQL is disabled on the Browse tab.

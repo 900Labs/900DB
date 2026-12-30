@@ -39,7 +39,7 @@ Both actions return to page 1. Leaving the value empty with a column selected fi
 
 ## Copy and inspect on Browse cells
 
-A focused Browse cell uses the same copy forms and **Inspect value** modal as Query results. See [Query workbench](query-workbench.md#copying-values). Inspect value is a development-build feature in this tree, not a packaged release.
+A focused Browse cell uses the same copy forms and **Inspect value** modal as Query results. See [Query workbench](query-workbench.md#copying-values).
 
 ## Export from Browse
 

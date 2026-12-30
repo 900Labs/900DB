@@ -24,7 +24,7 @@ The documentation builds from tracked Markdown (`docs/` + `mkdocs.yml`) into a s
 
 Local gates check the built package, not just the source: `make docs` strict-builds `site/` and then `scripts/verify-offline-docs.py` fails closed on any remote or unresolvable asset reference; `make docs-verify` re-runs that check standalone. `scripts/check-documented-commands.py` asserts the "Menus and commands" page covers every command id in the native registry and references no unknown id. Markdown style, internal relative links, and forbidden private markers/paths are covered by the repository boundary gates (`make verify`). A new user must complete installation, first connection, browse, query, export, and troubleshooting from the candidate docs without team assistance.
 
-Development builds can embed the same package as in-app help (`make help-embed`, Help menu / `F1`). Packaged-release integration remains a later milestone; a build without the embed is valid and the help command stays disabled with a reason.
+Build 2 of the experimental Apple Silicon app includes offline help and local search. Choose **Help → Open local help** or press `F1`. For source builds, run `make help-embed` before building the app. A build without the package disables the command and explains why.
 
 English is canonical initially. A translation becomes released only with a named reviewer, source revision, core-flow completeness, and RTL QA where applicable. PR-based translation must not require a hosted translation account.
 

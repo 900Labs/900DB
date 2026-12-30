@@ -1,6 +1,6 @@
 # Local development setup
 
-> **Early Development Preview.** The desktop app opens SQLite files. Packaged installers and platform qualification are still pending.
+> **Experimental SQLite preview.** These steps build the desktop app from source. For the optional unsigned and unnotarized Mac disk image, see [Install and verify](../getting-started/install-and-verify.md).
 
 ## Run from source
 

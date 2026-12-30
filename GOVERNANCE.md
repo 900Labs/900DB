@@ -19,7 +19,7 @@ Small, reversible fixes can go directly to a pull request. Release-critical chan
 
 ## Maintainers
 
-Maintainers are invited based on sustained, constructive contributions and sound judgment. Access may be reduced after prolonged inactivity, security concerns, conflicts of interest, or conduct violations. A public maintainer list will be added before the first release.
+Maintainers are invited based on sustained, constructive contributions and sound judgment. Access may be reduced after prolonged inactivity, security concerns, conflicts of interest, or conduct violations. See [Maintainers](MAINTAINERS.md) for current stewardship and role assignments.
 
 ## Conflicts and appeals
 
